@@ -1,0 +1,28 @@
+# Personal task boards
+
+The local web service starts with `python3 -m taskboards.web --data-dir /path/to/data`.
+Keep the data directory outside this source checkout. Python 3.11 or later is required.
+
+## MCP reads in Codex
+
+Run the stdio MCP server with `python3 -m taskboards.mcp --data-dir /path/to/data`.
+It uses the same Markdown records and application service as the web interface; the web server
+does not need to be running. Add this entry to `~/.codex/config.toml`, replacing both paths:
+
+```toml
+[mcp_servers.taskboards]
+command = "python3"
+args = ["-m", "taskboards.mcp", "--data-dir", "/path/to/data"]
+cwd = "/absolute/path/to/crapboard"
+```
+
+The read tools list active boards and tasks by default. `include_archived` reveals archived
+records in the list tools; individual get tools can read an archived record by ID. The
+`unmet_dependencies` and `board_review` tools explain blocked work. `what_next` returns ranked
+actionable tasks with each score component and accepts an optional board ID.
+
+The process speaks MCP over stdin and stdout, so stdout is reserved for protocol messages.
+Invalid Markdown records remain on disk and appear as tool errors until repaired.
+
+Run `python3 -m unittest discover -s tests -v` for the service, browser, and MCP checks.
+Run `python3 tools/style.py format` and `python3 tools/style.py lint` for formatting and linting.
