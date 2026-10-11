@@ -1,0 +1,13 @@
+[project]
+name = "taskboards"
+version = "0.1.0"
+description = "Local personal task boards backed by Markdown"
+requires-python = ">=3.11"
+dependencies = []
+
+[project.scripts]
+taskboards = "taskboards.web:main"
+
+[tool.taskboards.style]
+line-length = 110
+indent = "four spaces"

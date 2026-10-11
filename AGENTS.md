@@ -6,11 +6,16 @@ This repository currently contains no application source, tests, assets, or proj
 
 ## Build, Test, and Development Commands
 
-No build, test, lint, or local run commands are configured yet. Add a project manifest or build file with the first implementation, then list the exact commands here. Prefer commands that work from the repository root, and describe what each does. For example, a future `npm test` entry should specify the test suite it runs; do not assume that command works until a `package.json` defines it.
+The entry point is `taskboards/web.py`; application operations live in `taskboards/service.py`, and tests live in `tests/`. Run these commands from the repository root:
+
+- `python3 -m taskboards.web --data-dir /path/to/data` starts the local browser service at `http://127.0.0.1:8000`. Set `TASKBOARDS_DATA_DIR` instead of passing the flag if preferred. The data directory should be outside the source checkout.
+- `python3 -m unittest discover -s tests -v` runs the integration and HTTP adapter checks.
+- `python3 tools/style.py format` formats Python whitespace and final newlines.
+- `python3 tools/style.py lint` checks formatting, Python syntax, and 110-character lines.
 
 ## Coding Style & Naming Conventions
 
-No language or formatter is established. Follow the conventions of the language and framework selected for the first implementation. Add formatter and linter configuration to the repository, run both before submitting changes, and record their commands above. Use descriptive names that match the surrounding code; keep filenames and test names consistent within each module.
+Use Python 3.11 or later and four-space indentation. The dependency-free formatter and linter are configured in `pyproject.toml`; use descriptive names that match the surrounding code.
 
 ## Testing Guidelines
 
