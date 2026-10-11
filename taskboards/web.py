@@ -19,6 +19,9 @@ input,textarea,button{{font:inherit;padding:.5rem}}
 input{{flex:1}}button{{background:#174a85;color:white;border:0;border-radius:.3rem;cursor:pointer}}
 textarea{{min-height:8rem}}.task-form{{flex-direction:column}}
 li{{padding:.4rem 0}}.card{{border:1px solid #d7dce3;border-radius:.5rem;padding:1rem;margin:1rem 0}}
+.columns{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem}}
+.column{{border:1px solid #d7dce3;border-radius:.5rem;padding:0 1rem}}
+@media(max-width:40rem){{.columns{{grid-template-columns:1fr}}}}
 </style></head><body><header><a href="/">Task boards</a></header>{content}</body></html>"""
 
 
@@ -65,6 +68,14 @@ def make_handler(service):
                     f'<p><a href="/boards/{quote(board["id"])}">'
                     f'{html.escape(board["name"])}</a></p>'
                     f'<h1>{html.escape(task["title"])}</h1>'
+                    f'<form method="post" action="/tasks/{quote(task_id)}/status">'
+                    '<label>Status <select name="status" aria-label="Task status">'
+                    + "".join(
+                        f'<option value="{status}"'
+                        f'{" selected" if task["status"] == status else ""}>{status}</option>'
+                        for status in ("To Do", "Doing", "Done")
+                    )
+                    + '</select></label><button>Change status</button></form>'
                     f'<form class="task-form" method="post" action="/tasks/{quote(task_id)}">'
                     f'<label>Title <input name="title" required '
                     f'value="{html.escape(task["title"], quote=True)}"></label>'
@@ -85,11 +96,15 @@ def make_handler(service):
                 except KeyError:
                     self._send(404, _page("Not found", "<h1>Board not found</h1>"))
                     return
-                items = "".join(
-                    f'<li><a href="/tasks/{quote(task["id"])}">'
-                    f'{html.escape(task["title"])}</a> '
-                    f'<small>({html.escape(task["status"])})</small></li>'
-                    for task in tasks
+                columns = "".join(
+                    f'<section class="column"><h2>{status}</h2><ul>'
+                    + "".join(
+                        f'<li><a href="/tasks/{quote(task["id"])}">'
+                        f'{html.escape(task["title"])}</a></li>'
+                        for task in tasks if task["status"] == status
+                    )
+                    + '</ul></section>'
+                    for status in ("To Do", "Doing", "Done")
                 )
                 content = (
                     f'<h1>{html.escape(board["name"])}</h1>'
@@ -100,7 +115,7 @@ def make_handler(service):
                     f'<input name="priority" aria-label="Board priority" type="number" '
                     f'min="1" max="5" required value="{board["priority"]}">'
                     '<button>Save board</button></form>'
-                    f'<h2>Tasks</h2><ul>{items}</ul>'
+                    f'<div class="columns">{columns}</div>'
                     '<form method="post" action="/tasks">'
                     f'<input type="hidden" name="board_id" value="{html.escape(board_id)}">'
                     '<input name="title" aria-label="Task title" required placeholder="New task title">'
@@ -135,6 +150,10 @@ def make_handler(service):
                     board_id = fields.get("board_id", [""])[0]
                     service.create_task(board_id, fields.get("title", [""])[0])
                     location = "/boards/" + quote(board_id)
+                elif path.startswith("/tasks/") and path.endswith("/status"):
+                    task_id = path.removeprefix("/tasks/").removesuffix("/status")
+                    service.set_task_status(task_id, fields.get("status", [""])[0])
+                    location = "/tasks/" + quote(task_id)
                 elif path.startswith("/tasks/"):
                     task_id = path.removeprefix("/tasks/")
                     try:

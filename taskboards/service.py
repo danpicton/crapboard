@@ -144,6 +144,13 @@ class TaskBoards:
     def get_task(self, task_id):
         return self._get("tasks", task_id)
 
+    def set_task_status(self, task_id, status):
+        if status not in ("To Do", "Doing", "Done"):
+            raise ValueError("Task status must be To Do, Doing, or Done")
+        task = self.get_task(task_id)
+        task["status"] = status
+        return self._save("tasks", task)
+
     def update_task(self, task_id, *, title=None, notes=None, priority=None, due_date=_UNSET):
         task = self.get_task(task_id)
         if title is not None:

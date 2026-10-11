@@ -9,6 +9,32 @@ from taskboards.web import make_handler
 
 
 class BrowserFlowTests(unittest.TestCase):
+    def test_owner_creates_board_and_task_then_changes_status_in_browser(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            self.request(service, "POST", "/boards", {"name": "Home"})
+            board_id = service.list_boards()[0]["id"]
+            self.request(service, "POST", "/tasks", {"board_id": board_id, "title": "Fix sink"})
+            task_id = service.list_tasks(board_id)[0]["id"]
+            board_path = f"/boards/{board_id}"
+            page = self.request(service, "GET", board_path)
+            for label in ("To Do", "Doing", "Done"):
+                self.assertIn(f">{label}</h2>", page)
+            self.assertIn("Fix sink", page.split(">To Do</h2>")[1].split(">Doing</h2>")[0])
+
+            task_page = self.request(service, "GET", f"/tasks/{task_id}")
+            self.assertIn('name="status"', task_page)
+            self.request(service, "POST", f"/tasks/{task_id}/status", {"status": "Doing"})
+            self.assertEqual(self.last_status, 303)
+            page = self.request(service, "GET", board_path)
+            self.assertIn("Fix sink", page.split(">Doing</h2>")[1].split(">Done</h2>")[0])
+            self.assertEqual(TaskBoards(directory).get_task(task_id)["status"], "Doing")
+
+            error = self.request(service, "POST", f"/tasks/{task_id}/status", {"status": "Other"})
+            self.assertEqual(self.last_status, 400)
+            self.assertIn("status", error)
+            self.assertEqual(TaskBoards(directory).get_task(task_id)["status"], "Doing")
+
     def test_owner_edits_task_details_and_clears_due_date_in_browser(self):
         with tempfile.TemporaryDirectory() as directory:
             service = TaskBoards(directory)

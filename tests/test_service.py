@@ -6,6 +6,25 @@ from taskboards.service import TaskBoards
 
 
 class BoardAndTaskTests(unittest.TestCase):
+    def test_task_status_persists_and_invalid_status_preserves_record(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            task = service.create_task(board["id"], "Fix sink")
+            self.assertEqual(task["status"], "To Do")
+
+            for status in ("Doing", "Done", "To Do"):
+                changed = service.set_task_status(task["id"], status)
+                self.assertEqual(changed["status"], status)
+                self.assertEqual(TaskBoards(directory).get_task(task["id"])["status"], status)
+
+            saved = service.get_task(task["id"])
+            for status in ("Blocked", "todo", "", None):
+                with self.subTest(status=status):
+                    with self.assertRaisesRegex(ValueError, "status"):
+                        service.set_task_status(task["id"], status)
+                    self.assertEqual(TaskBoards(directory).get_task(task["id"]), saved)
+
     def test_task_details_persist_after_restart_and_due_date_can_be_cleared(self):
         with tempfile.TemporaryDirectory() as directory:
             service = TaskBoards(directory)
