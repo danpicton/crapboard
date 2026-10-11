@@ -9,6 +9,30 @@ from taskboards.web import make_handler
 
 
 class BrowserFlowTests(unittest.TestCase):
+    def test_owner_opens_ranked_what_next_across_and_within_boards(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            home = service.create_board("Home")
+            work = service.create_board("Work")
+            home_task = service.create_task(home["id"], "Repair sink")
+            work_task = service.create_task(work["id"], "Send report")
+            service.update_task(home_task["id"], priority=5)
+            service.update_task(work_task["id"], priority=1)
+
+            self.assertIn('href="/what-next"', self.request(service, "GET", "/"))
+            all_work = self.request(service, "GET", "/what-next")
+            self.assertEqual(self.last_status, 200)
+            self.assertLess(all_work.index("Repair sink"), all_work.index("Send report"))
+            self.assertIn("Board priority", all_work)
+            self.assertIn("Task priority", all_work)
+            self.assertIn("Due date", all_work)
+            self.assertIn("Score: 11", all_work)
+            filtered = self.request(service, "GET", f"/what-next?board_id={work['id']}")
+            self.assertIn("Send report", filtered)
+            self.assertNotIn("Repair sink", filtered)
+            self.assertIn(f'href="/what-next?board_id={home["id"]}"',
+                          self.request(service, "GET", f"/boards/{home['id']}"))
+
     def test_owner_archives_board_and_finds_it_for_restoration(self):
         with tempfile.TemporaryDirectory() as directory:
             service = TaskBoards(directory)

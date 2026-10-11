@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
@@ -7,6 +8,61 @@ from taskboards.service import TaskBoards
 
 
 class BoardAndTaskTests(unittest.TestCase):
+    def test_what_next_ranks_actionable_tasks_with_explained_scores(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            home = service.create_board("Home")
+            work = service.create_board("Work")
+            service.update_board(home["id"], priority=4)
+            service.update_board(work["id"], priority=2)
+            today = date(2026, 10, 11)
+            tasks = {}
+            for title, board, priority, due in (
+                ("Overdue", work, 3, "2026-10-10"),
+                ("Today", home, 3, "2026-10-11"),
+                ("Near", home, 3, "2026-10-14"),
+                ("Undated", home, 3, None),
+                ("Later", home, 3, "2026-10-15"),
+            ):
+                task = service.create_task(board["id"], title)
+                service.update_task(task["id"], priority=priority, due_date=due)
+                tasks[title] = task
+
+            suggestions = service.what_next(today=today)
+            self.assertEqual([item["task"]["title"] for item in suggestions],
+                             ["Today", "Overdue", "Near", "Later", "Undated"])
+            self.assertEqual([item["score"] for item in suggestions], [15, 13, 13, 11, 11])
+            self.assertEqual(suggestions[0]["score_components"],
+                             {"board_priority": 8, "task_priority": 3, "due_date": 4})
+            self.assertEqual([item["task"]["title"] for item in
+                              service.what_next(home["id"], today=today)],
+                             ["Today", "Near", "Later", "Undated"])
+
+    def test_what_next_excludes_blocked_done_nested_and_archived_work(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            home = service.create_board("Home")
+            work = service.create_board("Work")
+            parent = service.create_task(home["id"], "Parent")
+            child = service.create_task(home["id"], "Child", parent_id=parent["id"])
+            grandchild = service.create_task(home["id"], "Grandchild", parent_id=child["id"])
+            prerequisite = service.create_task(work["id"], "Prerequisite")
+            blocked = service.create_task(home["id"], "Blocked")
+            service.add_dependency(blocked["id"], prerequisite["id"])
+            archived = service.create_task(home["id"], "Archived")
+            service.archive_task(archived["id"])
+            done = service.create_task(home["id"], "Done")
+            service.set_task_status(done["id"], "Done")
+            other = service.create_task(work["id"], "Other")
+            service.archive_board(work["id"])
+
+            self.assertEqual([item["task"]["title"] for item in service.what_next(
+                today=date(2026, 10, 11))], ["Grandchild"])
+            service.set_task_status(grandchild["id"], "Done")
+            self.assertEqual([item["task"]["title"] for item in service.what_next(
+                today=date(2026, 10, 11))], ["Child"])
+            self.assertEqual(service.what_next(work["id"], today=date(2026, 10, 11)), [])
+
     def test_archived_board_hides_tasks_and_restores_records_after_restart(self):
         with tempfile.TemporaryDirectory() as directory:
             service = TaskBoards(directory)

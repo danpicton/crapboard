@@ -10,6 +10,9 @@ from pathlib import Path
 
 _UNSET = object()
 
+# Keep score policy separate from stored priorities so ranking can be tuned later.
+RANKING_WEIGHTS = {"board_priority": 2, "overdue": 6, "today": 4, "near_due": 2}
+
 
 def _record_text(record):
     metadata = {key: value for key, value in record.items() if key != "notes"}
@@ -282,6 +285,47 @@ class TaskBoards:
         if board.get("archived", False) and not include_archived:
             return []
         return tasks if include_archived else [task for task in tasks if not task["archived"]]
+
+    def what_next(self, board_id=None, *, today=None):
+        """Rank actionable tasks; ties use due date, title, then stable task ID."""
+        today = today if today is not None else date.today()
+        if board_id is not None:
+            self.get_board(board_id)
+        boards = [board for board in self.list_boards()
+                  if board_id is None or board["id"] == board_id]
+        suggestions = []
+        for board in boards:
+            tasks = self.list_tasks(board["id"], include_archived=True)
+            unfinished_children = {task["parent_id"] for task in tasks
+                                   if task["parent_id"] is not None and task["status"] != "Done"}
+            for task in tasks:
+                if (task["archived"] or task["status"] == "Done"
+                        or task["id"] in unfinished_children
+                        or self.unmet_dependencies(task["id"])):
+                    continue
+                due = date.fromisoformat(task["due_date"]) if task["due_date"] else None
+                due_bonus = 0
+                if due is not None:
+                    days = (due - today).days
+                    if days < 0:
+                        due_bonus = RANKING_WEIGHTS["overdue"]
+                    elif days == 0:
+                        due_bonus = RANKING_WEIGHTS["today"]
+                    elif days <= 3:
+                        due_bonus = RANKING_WEIGHTS["near_due"]
+                components = {
+                    "board_priority": RANKING_WEIGHTS["board_priority"] * board["priority"],
+                    "task_priority": task["priority"],
+                    "due_date": due_bonus,
+                }
+                suggestions.append({"task": task, "board": board,
+                                    "score": sum(components.values()),
+                                    "score_components": components})
+        suggestions.sort(key=lambda item: (
+            -item["score"], item["task"]["due_date"] or "9999-12-31",
+            item["task"]["title"].casefold(), item["task"]["id"],
+        ))
+        return suggestions
 
     def archive_task(self, task_id):
         task = self.get_task(task_id)

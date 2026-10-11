@@ -22,7 +22,8 @@ li{{padding:.4rem 0}}.card{{border:1px solid #d7dce3;border-radius:.5rem;padding
 .columns{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem}}
 .column{{border:1px solid #d7dce3;border-radius:.5rem;padding:0 1rem}}
 @media(max-width:40rem){{.columns{{grid-template-columns:1fr}}}}
-</style></head><body><header><a href="/">Task boards</a></header>{content}</body></html>"""
+</style></head><body><header><a href="/">Task boards</a> · <a href="/what-next">What next</a>
+</header>{content}</body></html>"""
 
 
 def _task_tree(tasks, parent_id=None):
@@ -51,7 +52,36 @@ def make_handler(service):
             self.wfile.write(encoded)
 
         def do_GET(self):
-            path = urlparse(self.path).path
+            parsed = urlparse(self.path)
+            path = parsed.path
+            if path == "/what-next":
+                board_id = parse_qs(parsed.query).get("board_id", [None])[0]
+                try:
+                    suggestions = service.what_next(board_id)
+                except KeyError:
+                    self._send(404, _page("Not found", "<h1>Board not found</h1>"))
+                    return
+                items = "".join(
+                    f'<li><a href="/tasks/{quote(item["task"]["id"])}">'
+                    f'{html.escape(item["task"]["title"])}</a> '
+                    f'(<a href="/boards/{quote(item["board"]["id"])}">'
+                    f'{html.escape(item["board"]["name"])}</a>) '
+                    f'<strong>Score: {item["score"]}</strong> '
+                    f'<small>Board priority: {item["score_components"]["board_priority"]}; '
+                    f'Task priority: {item["score_components"]["task_priority"]}; '
+                    f'Due date: {item["score_components"]["due_date"]}</small></li>'
+                    for item in suggestions
+                )
+                heading = "What next"
+                if board_id is not None:
+                    heading += " · " + service.get_board(board_id)["name"]
+                content = (f'<h1>{html.escape(heading)}</h1>'
+                           '<p>Score = 2 × board priority + task priority; '
+                           'overdue +6, due today +4, due within three days +2. '
+                           'Ties use due date, title, then task ID.</p>'
+                           f'<ol>{items}</ol>')
+                self._send(200, _page(heading, content))
+                return
             if path == "/":
                 boards = service.list_boards()
                 items = "".join(
@@ -207,6 +237,8 @@ def make_handler(service):
                 content = (
                     f'<h1>{html.escape(board["name"])}</h1>'
                     f'<p>Priority: {board["priority"]}</p>'
+                    f'<p><a href="/what-next?board_id={quote(board_id)}">'
+                    'What next on this board</a></p>'
                     f'<form method="post" action="/boards/{quote(board_id)}">'
                     f'<input name="name" aria-label="Board name" required '
                     f'value="{html.escape(board["name"], quote=True)}">'
