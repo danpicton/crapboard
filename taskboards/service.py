@@ -2,7 +2,9 @@
 
 import json
 import hashlib
+import base64
 import sqlite3
+import tempfile
 import uuid
 from contextlib import closing
 from datetime import date
@@ -545,3 +547,134 @@ class TaskBoards:
             for _, temporary, _ in staged:
                 temporary.unlink(missing_ok=True)
         return next(task for task in moved if task["id"] == task_id)
+
+    def _markdown_snapshot(self):
+        self._refresh_index()
+        return {f"{kind}/{path.name}": path.read_bytes()
+                for kind in ("boards", "tasks")
+                for path in (self.data_dir / kind).glob("*.md")}
+
+    def preview_changes(self, operations):
+        """Stage explicit changes and return their exact proposed record results."""
+        if not isinstance(operations, list) or not operations:
+            raise ValueError("Operations must be a nonempty list")
+        before = self._markdown_snapshot()
+        with tempfile.TemporaryDirectory() as directory:
+            staging = Path(directory)
+            for relative, content in before.items():
+                path = staging / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(content)
+            candidate = TaskBoards(staging)
+            for operation in operations:
+                if not isinstance(operation, dict):
+                    raise ValueError("Each operation must be an object")
+                action = operation.get("action")
+                if action in ("archive_board", "restore_board", "archive_task", "restore_task"):
+                    key = "board_id" if action.endswith("board") else "task_id"
+                    if set(operation) != {"action", key} or not isinstance(operation[key], str):
+                        raise ValueError(f"{action} requires {key}")
+                    getattr(candidate, action)(operation[key])
+                elif action in ("update_board", "update_task"):
+                    key = "board_id" if action == "update_board" else "task_id"
+                    if (set(operation) != {"action", key, "changes"}
+                            or not isinstance(operation[key], str)
+                            or not isinstance(operation["changes"], dict)
+                            or not operation["changes"]):
+                        raise ValueError(f"{action} requires {key} and changes")
+                    allowed = ({"name", "priority"} if action == "update_board" else
+                               {"title", "notes", "priority", "due_date", "parent_id",
+                                "status", "dependencies"})
+                    if set(operation["changes"]) - allowed:
+                        raise ValueError("Unknown update field")
+                    getattr(candidate, action)(operation[key], **operation["changes"])
+                else:
+                    raise ValueError(f"Unsupported bulk action: {action}")
+            after = candidate._markdown_snapshot()
+        if before.keys() != after.keys():
+            raise ValueError("Bulk changes cannot create or delete records")
+        changes = []
+        for relative in sorted(after):
+            if after[relative] != before[relative]:
+                changes.append({"kind": relative.split("/", 1)[0],
+                                "before": _read_record(self.data_dir / relative),
+                                "after": _read_record_from_bytes(after[relative]),
+                                "path": relative,
+                                "content": base64.b64encode(after[relative]).decode("ascii")})
+        effects = []
+        for operation in operations:
+            if operation["action"] not in ("archive_board", "restore_board"):
+                continue
+            board_id = operation["board_id"]
+            before_board = _read_record_from_bytes(before[f"boards/{board_id}.md"])
+            after_board = _read_record_from_bytes(after[f"boards/{board_id}.md"])
+            for relative in sorted(before):
+                if not relative.startswith("tasks/"):
+                    continue
+                old_task = _read_record_from_bytes(before[relative])
+                if old_task["board_id"] != board_id:
+                    continue
+                new_task = _read_record_from_bytes(after[relative])
+                was_hidden = before_board["archived"] or old_task["archived"]
+                now_hidden = after_board["archived"] or new_task["archived"]
+                if was_hidden != now_hidden:
+                    effects.append({"kind": "tasks", "id": old_task["id"],
+                                    "title": new_task["title"],
+                                    "active_before": not was_hidden,
+                                    "active_after": not now_hidden})
+        preview_id = uuid.uuid4().hex
+        preview_dir = self.data_dir / ".previews"
+        preview_dir.mkdir(exist_ok=True)
+        payload = {"snapshot": {path: hashlib.sha256(data).hexdigest()
+                                for path, data in before.items()},
+                   "changes": changes, "effects": effects}
+        (preview_dir / f"{preview_id}.json").write_text(json.dumps(payload), encoding="utf-8")
+        return {"preview_id": preview_id, "effects": effects,
+                "changes": [{key: value for key, value in change.items()
+                             if key not in ("path", "content")} for change in changes]}
+
+    def commit_preview(self, preview_id, *, confirm=False):
+        """Apply the exact previewed Markdown bytes, rolling back on a failed write."""
+        if confirm is not True:
+            raise ValueError("Explicit confirmation is required")
+        if not isinstance(preview_id, str) or len(preview_id) != 32 or any(
+                character not in "0123456789abcdef" for character in preview_id):
+            raise ValueError("Unknown preview")
+        preview_path = self.data_dir / ".previews" / f"{preview_id}.json"
+        if not preview_path.exists():
+            raise ValueError("Unknown preview")
+        payload = json.loads(preview_path.read_text(encoding="utf-8"))
+        before = self._markdown_snapshot()
+        if {path: hashlib.sha256(data).hexdigest() for path, data in before.items()} != payload["snapshot"]:
+            raise ConflictError("A record changed since this preview was created")
+        replaced = []
+        try:
+            for change in payload["changes"]:
+                path = self.data_dir / change["path"]
+                temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+                try:
+                    temporary.write_bytes(base64.b64decode(change["content"]))
+                    temporary.replace(path)
+                    replaced.append(path)
+                finally:
+                    temporary.unlink(missing_ok=True)
+            self.rebuild_index()
+        except Exception:
+            for path in reversed(replaced):
+                recovery = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+                recovery.write_bytes(before[str(path.relative_to(self.data_dir))])
+                recovery.replace(path)
+            self.rebuild_index()
+            raise
+        preview_path.unlink()
+        return {"effects": payload["effects"],
+                "changes": [{key: value for key, value in change.items()
+                             if key not in ("path", "content")}
+                            for change in payload["changes"]]}
+
+
+def _read_record_from_bytes(content):
+    with tempfile.TemporaryDirectory() as directory:
+        path = Path(directory) / "record.md"
+        path.write_bytes(content)
+        return _read_record(path)

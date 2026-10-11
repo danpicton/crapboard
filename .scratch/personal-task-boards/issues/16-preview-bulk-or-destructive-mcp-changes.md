@@ -6,7 +6,11 @@
 
 **Status:** ready-for-agent
 
-- [ ] MCP can produce a preview showing each affected board or task and the proposed result without changing Markdown records.
-- [ ] A separate confirmed commit applies the previewed changes; without confirmation, no records change.
-- [ ] If a relevant record changes after preview, commit rejects the stale preview instead of applying a different result.
-- [ ] Bulk changes apply atomically or leave all records unchanged on failure, and MCP contract tests cover preview, confirmation, stale preview, and failed commit.
+- [x] MCP can produce a preview showing each affected board or task and the proposed result without changing Markdown records.
+- [x] A separate confirmed commit applies the previewed changes; without confirmation, no records change.
+- [x] If a relevant record changes after preview, commit rejects the stale preview instead of applying a different result.
+- [x] Bulk changes apply atomically or leave all records unchanged on failure, and MCP contract tests cover preview, confirmation, stale preview, and failed commit.
+
+## Comments
+
+- Implemented on `integration/personal-task-boards`. Verified preview shows proposed records and board archive effects without changing Markdown; commit requires separate confirmation; stale previews reject; and an injected write failure rolls records back. `python3 tools/style.py lint` and `python3 -m unittest discover -s tests -q` pass (44 tests).

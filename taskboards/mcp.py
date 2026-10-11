@@ -54,6 +54,12 @@ WRITE_TOOLS = [
            "status": {"type": "string"},
            "dependencies": {"type": "array", "items": {"type": "string"}}},
           ("task_id", "expected_version")),
+    _tool("preview_changes", "Preview bulk edits or archive actions without changing records.",
+          {"operations": {"type": "array", "items": {"type": "object"}}},
+          ("operations",)),
+    _tool("commit_preview", "Apply a preview only with explicit confirmation.",
+          {"preview_id": {"type": "string"}, "confirm": {"type": "boolean"}},
+          ("preview_id", "confirm")),
 ]
 
 
@@ -96,6 +102,10 @@ def _write(service, name, arguments):
         record = service.update_task(arguments["task_id"], **{
             key: value for key, value in arguments.items() if key != "task_id"})
         kind = "tasks"
+    elif name == "preview_changes":
+        return service.preview_changes(arguments["operations"])
+    elif name == "commit_preview":
+        return service.commit_preview(arguments["preview_id"], confirm=arguments["confirm"])
     else:
         raise ValueError(f"Unknown tool: {name}")
     return {**record, "version": service.record_version(kind, record["id"])}
@@ -124,7 +134,9 @@ def _call(service, params):
                          or item == "integer" and type(value) is int
                          or item == "null" and value is None
                          or item == "array" and isinstance(value, list)
-                         and all(isinstance(element, str) for element in value))
+                         and all(isinstance(element, dict if schema["properties"][key]
+                                                .get("items", {}).get("type") == "object" else str)
+                                 for element in value))
                         for item in allowed)
             if not valid:
                 error = f"{key} must be a {expected}"
@@ -136,6 +148,8 @@ def _call(service, params):
         value = (_write(instance, name, arguments) if tool in WRITE_TOOLS
                  else _read(instance, name, arguments))
     except ConflictError as exc:
+        if name == "commit_preview":
+            return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
         kind = "boards" if name == "update_board" else "tasks"
         record_id = arguments["board_id" if kind == "boards" else "task_id"]
         current_version = instance.record_version(kind, record_id)

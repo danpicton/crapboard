@@ -4,11 +4,91 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from taskboards.service import TaskBoards
 
 
 class MCPReadContractTests(unittest.TestCase):
+    def test_bulk_preview_requires_confirmation_and_rejects_stale_commit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            first = service.create_task(board["id"], "First")
+            second = service.create_task(board["id"], "Second")
+            def call(name, arguments):
+                return self.exchange(directory, [
+                    {"id": 1, "method": "initialize", "params": {}},
+                    {"id": 2, "method": "tools/call", "params": {
+                        "name": name, "arguments": arguments}}])[2]["result"]
+            operations = [
+                {"action": "archive_task", "task_id": first["id"]},
+                {"action": "update_task", "task_id": second["id"],
+                 "changes": {"title": "Changed"}},
+            ]
+            preview = call("preview_changes", {"operations": operations})
+            self.assertFalse(preview["isError"])
+            proposal = preview["structuredContent"]
+            self.assertEqual({item["after"]["id"] for item in proposal["changes"]},
+                             {first["id"], second["id"]})
+            self.assertFalse(TaskBoards(directory).get_task(first["id"])["archived"])
+            self.assertEqual(TaskBoards(directory).get_task(second["id"])["title"], "Second")
+            refused = call("commit_preview", {"preview_id": proposal["preview_id"],
+                                               "confirm": False})
+            self.assertTrue(refused["isError"])
+            self.assertFalse(TaskBoards(directory).get_task(first["id"])["archived"])
+            applied = call("commit_preview", {"preview_id": proposal["preview_id"],
+                                               "confirm": True})
+            self.assertFalse(applied["isError"])
+            self.assertTrue(TaskBoards(directory).get_task(first["id"])["archived"])
+            self.assertEqual(TaskBoards(directory).get_task(second["id"])["title"], "Changed")
+
+            stale = call("preview_changes", {"operations": [
+                {"action": "archive_board", "board_id": board["id"]}]})
+            self.assertFalse(stale["isError"])
+            self.assertEqual({effect["id"] for effect in
+                              stale["structuredContent"]["effects"]}, {second["id"]})
+            TaskBoards(directory).update_board(board["id"], name="Updated")
+            rejected = call("commit_preview", {"preview_id": stale["structuredContent"]["preview_id"],
+                                                "confirm": True})
+            self.assertTrue(rejected["isError"])
+            self.assertFalse(TaskBoards(directory).get_board(board["id"])["archived"])
+            missing = call("commit_preview", {"preview_id": "0" * 32, "confirm": True})
+            self.assertTrue(missing["isError"])
+            self.assertEqual(TaskBoards(directory).get_board(board["id"])["name"], "Updated")
+
+    def test_failed_bulk_write_restores_every_markdown_record(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            first = service.create_task(board["id"], "First")
+            second = service.create_task(board["id"], "Second")
+            proposal = service.preview_changes([
+                {"action": "archive_task", "task_id": first["id"]},
+                {"action": "archive_task", "task_id": second["id"]},
+            ])
+            before = {path.name: path.read_bytes()
+                      for path in (Path(directory) / "tasks").glob("*.md")}
+            original_replace = Path.replace
+            writes = 0
+
+            def fail_second_record(source, target):
+                nonlocal writes
+                if Path(target).suffix == ".md":
+                    writes += 1
+                    if writes == 2:
+                        raise OSError("simulated write failure")
+                return original_replace(source, target)
+
+            with patch.object(Path, "replace", fail_second_record):
+                with self.assertRaisesRegex(OSError, "simulated write failure"):
+                    service.commit_preview(proposal["preview_id"], confirm=True)
+            after = {path.name: path.read_bytes()
+                     for path in (Path(directory) / "tasks").glob("*.md")}
+            self.assertEqual(after, before)
+            self.assertFalse(TaskBoards(directory).get_task(first["id"])["archived"])
+            self.assertFalse(TaskBoards(directory).get_task(second["id"])["archived"])
+
     def test_mutations_create_update_and_reject_invalid_or_stale_changes(self):
         with tempfile.TemporaryDirectory() as directory:
             def exchange(calls):
