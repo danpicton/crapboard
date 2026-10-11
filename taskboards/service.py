@@ -100,6 +100,18 @@ class TaskBoards:
     def get_board(self, board_id):
         return self._get("boards", board_id)
 
+    def update_board(self, board_id, *, name=None, priority=None):
+        board = self.get_board(board_id)
+        if name is not None:
+            if not isinstance(name, str) or not name.strip():
+                raise ValueError("Board name is required")
+            board["name"] = name.strip()
+        if priority is not None:
+            if type(priority) is not int or not 1 <= priority <= 5:
+                raise ValueError("Board priority must be an integer from 1 to 5")
+            board["priority"] = priority
+        return self._save("boards", board)
+
     def list_boards(self):
         return self._list("boards")
 

@@ -6,6 +6,42 @@ from taskboards.service import TaskBoards
 
 
 class BoardAndTaskTests(unittest.TestCase):
+    def test_renaming_and_prioritizing_board_preserves_task_association_after_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            task = service.create_task(board["id"], "Fix sink")
+
+            updated = service.update_board(board["id"], name="House", priority=5)
+
+            self.assertEqual(updated["id"], board["id"])
+            self.assertEqual(updated["name"], "House")
+            self.assertEqual(updated["priority"], 5)
+            restarted = TaskBoards(directory)
+            self.assertEqual(restarted.get_board(board["id"])["name"], "House")
+            self.assertEqual(restarted.get_board(board["id"])["priority"], 5)
+            self.assertEqual(restarted.list_tasks(board["id"])[0]["id"], task["id"])
+
+    def test_invalid_priority_rejects_entire_board_edit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            for priority in (0, 6, "3", 2.5, True):
+                with self.subTest(priority=priority):
+                    with self.assertRaisesRegex(ValueError, "priority.*1 to 5"):
+                        service.update_board(board["id"], name="Changed", priority=priority)
+                    self.assertEqual(service.get_board(board["id"])["name"], "Home")
+                    self.assertEqual(service.get_board(board["id"])["priority"], 3)
+
+    def test_board_accepts_every_priority_from_one_to_five(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            for priority in range(1, 6):
+                with self.subTest(priority=priority):
+                    service.update_board(board["id"], priority=priority)
+                    self.assertEqual(service.get_board(board["id"])["priority"], priority)
+
     def test_board_and_task_survive_restart_and_index_rebuild(self):
         with tempfile.TemporaryDirectory() as directory:
             data = Path(directory)

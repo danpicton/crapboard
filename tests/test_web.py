@@ -16,7 +16,7 @@ class BrowserFlowTests(unittest.TestCase):
         handler.headers = {"Content-Length": str(len(body))}
         handler.rfile = BytesIO(body)
         handler.wfile = BytesIO()
-        handler.send_response = lambda status: None
+        handler.send_response = lambda status: setattr(self, "last_status", status)
         handler.send_header = lambda name, value: None
         handler.end_headers = lambda: None
         getattr(handler, f"do_{method}")()
@@ -35,3 +35,35 @@ class BrowserFlowTests(unittest.TestCase):
                 {"board_id": board_id, "title": "Fix sink"},
             )
             self.assertIn("Fix sink", self.request(service, "GET", f"/boards/{board_id}"))
+
+    def test_owner_edits_board_name_and_priority_in_browser(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            task = service.create_task(board["id"], "Fix sink")
+            board_path = f"/boards/{board['id']}"
+
+            form = self.request(service, "GET", board_path)
+            self.assertIn('name="priority"', form)
+            self.assertIn('name="name"', form)
+            self.request(
+                service, "POST", board_path,
+                {"name": "House", "priority": "5"},
+            )
+            self.assertEqual(self.last_status, 303)
+            self.assertIn("House", self.request(service, "GET", "/"))
+            detail = self.request(service, "GET", board_path)
+            self.assertIn("House", detail)
+            self.assertIn("Priority: 5", detail)
+            self.assertIn("Fix sink", detail)
+            self.assertEqual(service.get_task(task["id"])["board_id"], board["id"])
+
+            error = self.request(
+                service, "POST", board_path,
+                {"name": "Wrong", "priority": "9"},
+            )
+            self.assertEqual(self.last_status, 400)
+            self.assertIn("priority", error)
+            restarted = TaskBoards(directory)
+            self.assertEqual(restarted.get_board(board["id"])["name"], "House")
+            self.assertEqual(restarted.get_board(board["id"])["priority"], 5)

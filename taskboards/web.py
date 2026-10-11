@@ -38,7 +38,8 @@ def make_handler(service):
                 boards = service.list_boards()
                 items = "".join(
                     f'<li><a href="/boards/{quote(board["id"])}">'
-                    f'{html.escape(board["name"])}</a></li>'
+                    f'{html.escape(board["name"])}</a> '
+                    f'<small>Priority: {board["priority"]}</small></li>'
                     for board in boards
                 )
                 content = (
@@ -63,7 +64,15 @@ def make_handler(service):
                     for task in tasks
                 )
                 content = (
-                    f'<h1>{html.escape(board["name"])}</h1><h2>Tasks</h2><ul>{items}</ul>'
+                    f'<h1>{html.escape(board["name"])}</h1>'
+                    f'<p>Priority: {board["priority"]}</p>'
+                    f'<form method="post" action="/boards/{quote(board_id)}">'
+                    f'<input name="name" aria-label="Board name" required '
+                    f'value="{html.escape(board["name"], quote=True)}">'
+                    f'<input name="priority" aria-label="Board priority" type="number" '
+                    f'min="1" max="5" required value="{board["priority"]}">'
+                    '<button>Save board</button></form>'
+                    f'<h2>Tasks</h2><ul>{items}</ul>'
                     '<form method="post" action="/tasks">'
                     f'<input type="hidden" name="board_id" value="{html.escape(board_id)}">'
                     '<input name="title" aria-label="Task title" required placeholder="New task title">'
@@ -84,6 +93,16 @@ def make_handler(service):
                 if path == "/boards":
                     board = service.create_board(fields.get("name", [""])[0])
                     location = "/boards/" + quote(board["id"])
+                elif path.startswith("/boards/"):
+                    board_id = path.removeprefix("/boards/")
+                    try:
+                        priority = int(fields.get("priority", [""])[0])
+                    except ValueError as error:
+                        raise ValueError("Board priority must be an integer from 1 to 5") from error
+                    service.update_board(
+                        board_id, name=fields.get("name", [""])[0], priority=priority
+                    )
+                    location = "/boards/" + quote(board_id)
                 elif path == "/tasks":
                     board_id = fields.get("board_id", [""])[0]
                     service.create_task(board_id, fields.get("title", [""])[0])
