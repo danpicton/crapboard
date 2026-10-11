@@ -3,7 +3,7 @@
 The local web service starts with `python3 -m taskboards.web --data-dir /path/to/data`.
 Keep the data directory outside this source checkout. Python 3.11 or later is required.
 
-## MCP reads in Codex
+## MCP in Codex
 
 Run the stdio MCP server with `python3 -m taskboards.mcp --data-dir /path/to/data`.
 It uses the same Markdown records and application service as the web interface; the web server
@@ -20,6 +20,15 @@ The read tools list active boards and tasks by default. `include_archived` revea
 records in the list tools; individual get tools can read an archived record by ID. The
 `unmet_dependencies` and `board_review` tools explain blocked work. `what_next` returns ranked
 actionable tasks with each score component and accepts an optional board ID.
+
+On an explicit single-item request, `create_board`, `update_board`, `create_task`, and
+`update_task` write through the same service as the browser. Create tools return the stable
+ID and record `version`. Fetch an existing board or task with `get_board` or `get_task` to get
+its current `version`, then pass that as `expected_version` to an update. A stale version
+returns a conflict error. `update_task` accepts title, Markdown notes, priority, due date,
+parent ID, status, and the complete dependency ID list. Omit a field to leave it unchanged;
+pass `null` to clear a due date or parent. Invalid status, blockers, dependency cycles, and
+other validation failures return tool errors without saving the update.
 
 The process speaks MCP over stdin and stdout, so stdout is reserved for protocol messages.
 Invalid Markdown records remain on disk and appear as tool errors until repaired.

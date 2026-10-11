@@ -334,9 +334,11 @@ class TaskBoards:
         return saved
 
     def update_task(self, task_id, *, title=None, notes=None, priority=None,
-                    due_date=_UNSET, parent_id=_UNSET, expected_version=None):
+                    due_date=_UNSET, parent_id=_UNSET, status=_UNSET,
+                    dependencies=_UNSET, expected_version=None):
         task = self.get_task(task_id)
         self._check_version("tasks", task_id, expected_version)
+        old_status = task["status"]
         if parent_id is not _UNSET:
             self._validate_parent(task["board_id"], parent_id, task_id)
             task["parent_id"] = parent_id
@@ -363,9 +365,46 @@ class TaskBoards:
                 if parsed.isoformat() != due_date:
                     raise ValueError("Task due date must be YYYY-MM-DD")
             task["due_date"] = due_date
+        if dependencies is not _UNSET:
+            if not isinstance(dependencies, list) or any(not isinstance(item, str)
+                                                        for item in dependencies):
+                raise ValueError("Dependencies must be a list of task IDs")
+            if len(dependencies) != len(set(dependencies)):
+                raise ValueError("Duplicate dependency is not allowed")
+            for dependency_id in dependencies:
+                pending = [dependency_id]
+                seen = set()
+                while pending:
+                    current_id = pending.pop()
+                    if current_id == task_id:
+                        raise ValueError("Dependency cycle is not allowed")
+                    if current_id not in seen:
+                        seen.add(current_id)
+                        pending.extend(self.get_task(current_id)["dependencies"])
+            task["dependencies"] = dependencies
+        if status is not _UNSET:
+            if status not in ("To Do", "Doing", "Done"):
+                raise ValueError("Task status must be To Do, Doing, or Done")
+            if status in ("Doing", "Done") and status != old_status:
+                if any(self.get_task(item)["status"] != "Done"
+                       for item in task["dependencies"]):
+                    raise ValueError("Task has an unfinished dependency")
+            if status == "Done":
+                descendants = {task_id}
+                tasks = self.list_tasks(task["board_id"], include_archived=True)
+                while True:
+                    expanded = descendants | {other["id"] for other in tasks
+                                              if other["parent_id"] in descendants}
+                    if expanded == descendants:
+                        break
+                    descendants = expanded
+                if any(other["id"] != task_id and other["id"] in descendants
+                       and other["status"] != "Done" for other in tasks):
+                    raise ValueError("A parent cannot be Done with unfinished descendants")
+            task["status"] = status
         saved = self._save("tasks", task)
-        if parent_id is not _UNSET and task["status"] != "Done":
-            self._reopen_done_ancestors(parent_id)
+        if task["status"] != "Done" and (parent_id is not _UNSET or old_status == "Done"):
+            self._reopen_done_ancestors(task["parent_id"])
         return saved
 
     def list_tasks(self, board_id, *, include_archived=False):

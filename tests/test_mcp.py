@@ -9,6 +9,84 @@ from taskboards.service import TaskBoards
 
 
 class MCPReadContractTests(unittest.TestCase):
+    def test_mutations_create_update_and_reject_invalid_or_stale_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            def exchange(calls):
+                return self.exchange(directory, [{"id": 1, "method": "initialize", "params": {}},
+                                                 *[{"id": number, "method": "tools/call",
+                                                    "params": {"name": name, "arguments": arguments}}
+                                                   for number, (name, arguments) in enumerate(calls, 2)]])
+
+            created = exchange([("create_board", {"name": "Home"})])[2]["result"]
+            self.assertFalse(created["isError"])
+            board = created["structuredContent"]
+            self.assertEqual(TaskBoards(directory).get_board(board["id"])["name"], "Home")
+            self.assertEqual(len(board["version"]), 64)
+            calls = exchange([("create_task", {"board_id": board["id"], "title": "Plan"})])
+            task = calls[2]["result"]["structuredContent"]
+            self.assertEqual(TaskBoards(directory).get_task(task["id"])["title"], "Plan")
+            read = exchange([("get_task", {"task_id": task["id"]}),
+                             ("get_board", {"board_id": board["id"]})])
+            self.assertEqual(read[2]["result"]["structuredContent"]["version"], task["version"])
+            self.assertEqual(read[3]["result"]["structuredContent"]["version"], board["version"])
+            board_update = exchange([("update_board", {"board_id": board["id"],
+                                                       "expected_version": board["version"],
+                                                       "name": "House", "priority": 5})])[2]["result"]
+            self.assertFalse(board_update["isError"])
+            self.assertEqual(TaskBoards(directory).get_board(board["id"])["priority"], 5)
+            updated = exchange([("update_task", {"task_id": task["id"],
+                                                  "expected_version": task["version"],
+                                                  "priority": 5, "due_date": "2026-10-12",
+                                                  "status": "Doing"})])[2]["result"]
+            self.assertFalse(updated["isError"])
+            self.assertEqual(updated["structuredContent"]["status"], "Doing")
+            self.assertNotEqual(updated["structuredContent"]["version"], task["version"])
+            errors = exchange([
+                ("update_task", {"task_id": task["id"], "expected_version": task["version"],
+                                 "title": "Stale"}),
+                ("update_task", {"task_id": task["id"], "priority": 9}),
+                ("update_task", {"task_id": task["id"], "due_date": "2026-02-30"}),
+            ])
+            self.assertTrue(all(errors[number]["result"]["isError"] for number in (2, 3, 4)))
+            self.assertEqual(errors[2]["result"]["structuredContent"]["id"], task["id"])
+            self.assertEqual(errors[2]["result"]["structuredContent"]["current_version"],
+                             updated["structuredContent"]["version"])
+            self.assertEqual(TaskBoards(directory).get_task(task["id"])["title"], "Plan")
+
+    def test_mutations_use_shared_dependency_and_completion_rules(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            parent = service.create_task(board["id"], "Project")
+            child = service.create_task(board["id"], "Step", parent_id=parent["id"])
+            prerequisite = service.create_task(board["id"], "Prerequisite")
+            def call(name, arguments):
+                return self.exchange(directory, [
+                    {"id": 1, "method": "initialize", "params": {}},
+                    {"id": 2, "method": "tools/call", "params": {
+                        "name": name, "arguments": arguments}}])[2]["result"]
+            version = service.record_version("tasks", child["id"])
+            linked = call("update_task", {"task_id": child["id"], "expected_version": version,
+                                          "dependencies": [prerequisite["id"]]})
+            self.assertFalse(linked["isError"])
+            blocked = call("update_task", {"task_id": child["id"],
+                                           "expected_version": linked["structuredContent"]["version"],
+                                           "status": "Doing"})
+            self.assertTrue(blocked["isError"])
+            self.assertIn("unfinished dependency", blocked["content"][0]["text"])
+            cycle = call("update_task", {"task_id": prerequisite["id"],
+                                         "expected_version": service.record_version(
+                                             "tasks", prerequisite["id"]),
+                                         "dependencies": [child["id"]]})
+            self.assertTrue(cycle["isError"])
+            self.assertIn("cycle", cycle["content"][0]["text"])
+            parent_done = call("update_task", {"task_id": parent["id"],
+                                               "expected_version": service.record_version(
+                                                   "tasks", parent["id"]),
+                                               "status": "Done"})
+            self.assertTrue(parent_done["isError"])
+            self.assertIn("unfinished descendants", parent_done["content"][0]["text"])
+
     def test_stdio_reads_share_service_records_rules_and_validation(self):
         with tempfile.TemporaryDirectory() as directory:
             service = TaskBoards(directory)

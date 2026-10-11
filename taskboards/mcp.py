@@ -5,7 +5,7 @@ import json
 import os
 import sys
 
-from .service import TaskBoards
+from .service import ConflictError, TaskBoards
 
 
 def _tool(name, description, properties=None, required=()):
@@ -16,6 +16,8 @@ def _tool(name, description, properties=None, required=()):
 
 BOARD_ID = {"board_id": {"type": "string", "description": "Stable board ID"}}
 TASK_ID = {"task_id": {"type": "string", "description": "Stable task ID"}}
+VERSION = {"expected_version": {"type": "string", "description": "Version returned by a read"}}
+PRIORITY = {"priority": {"type": "integer", "description": "Priority from 1 to 5"}}
 
 READ_TOOLS = [
     _tool("list_boards", "List active boards, or include archived boards when requested.",
@@ -35,17 +37,40 @@ READ_TOOLS = [
           BOARD_ID),
 ]
 
+WRITE_TOOLS = [
+    _tool("create_board", "Create one board on an explicit request.",
+          {"name": {"type": "string"}}, ("name",)),
+    _tool("update_board", "Update one board using its current version.",
+          {**BOARD_ID, **VERSION, "name": {"type": "string"}, **PRIORITY},
+          ("board_id", "expected_version")),
+    _tool("create_task", "Create one task or subtask on an explicit request.",
+          {**BOARD_ID, "title": {"type": "string"}, "parent_id": {"type": "string"}},
+          ("board_id", "title")),
+    _tool("update_task", "Update one task using its current version.",
+          {**TASK_ID, **VERSION, "title": {"type": "string"},
+           "notes": {"type": "string"}, **PRIORITY,
+           "due_date": {"type": ["string", "null"]},
+           "parent_id": {"type": ["string", "null"]},
+           "status": {"type": "string"},
+           "dependencies": {"type": "array", "items": {"type": "string"}}},
+          ("task_id", "expected_version")),
+]
+
 
 def _read(service, name, arguments):
     if name == "list_boards":
         return service.list_boards(include_archived=arguments.get("include_archived", False))
     if name == "get_board":
-        return service.get_board(arguments["board_id"])
+        board_id = arguments["board_id"]
+        return {**service.get_board(board_id),
+                "version": service.record_version("boards", board_id)}
     if name == "list_tasks":
         return service.list_tasks(arguments["board_id"],
                                   include_archived=arguments.get("include_archived", False))
     if name == "get_task":
-        return service.get_task(arguments["task_id"])
+        task_id = arguments["task_id"]
+        return {**service.get_task(task_id),
+                "version": service.record_version("tasks", task_id)}
     if name == "unmet_dependencies":
         return service.unmet_dependencies(arguments["task_id"])
     if name == "board_review":
@@ -55,9 +80,30 @@ def _read(service, name, arguments):
     raise ValueError(f"Unknown tool: {name}")
 
 
+def _write(service, name, arguments):
+    if name == "create_board":
+        record = service.create_board(arguments["name"])
+        kind = "boards"
+    elif name == "update_board":
+        record = service.update_board(arguments["board_id"], **{
+            key: value for key, value in arguments.items() if key != "board_id"})
+        kind = "boards"
+    elif name == "create_task":
+        record = service.create_task(arguments["board_id"], arguments["title"],
+                                     parent_id=arguments.get("parent_id"))
+        kind = "tasks"
+    elif name == "update_task":
+        record = service.update_task(arguments["task_id"], **{
+            key: value for key, value in arguments.items() if key != "task_id"})
+        kind = "tasks"
+    else:
+        raise ValueError(f"Unknown tool: {name}")
+    return {**record, "version": service.record_version(kind, record["id"])}
+
+
 def _call(service, params):
     name = params.get("name")
-    tool = next((item for item in READ_TOOLS if item["name"] == name), None)
+    tool = next((item for item in READ_TOOLS + WRITE_TOOLS if item["name"] == name), None)
     if tool is None:
         return {"content": [{"type": "text", "text": f"Unknown tool: {name}"}], "isError": True}
     arguments = params.get("arguments", {})
@@ -72,14 +118,30 @@ def _call(service, params):
         error = None
         for key, value in arguments.items():
             expected = schema["properties"][key]["type"]
-            if (expected == "string" and not isinstance(value, str)
-                    or expected == "boolean" and type(value) is not bool):
+            allowed = expected if isinstance(expected, list) else [expected]
+            valid = any((item == "string" and isinstance(value, str)
+                         or item == "boolean" and type(value) is bool
+                         or item == "integer" and type(value) is int
+                         or item == "null" and value is None
+                         or item == "array" and isinstance(value, list)
+                         and all(isinstance(element, str) for element in value))
+                        for item in allowed)
+            if not valid:
                 error = f"{key} must be a {expected}"
                 break
     if error:
         return {"content": [{"type": "text", "text": error}], "isError": True}
     try:
-        value = _read(service() if callable(service) else service, name, arguments)
+        instance = service() if callable(service) else service
+        value = (_write(instance, name, arguments) if tool in WRITE_TOOLS
+                 else _read(instance, name, arguments))
+    except ConflictError as exc:
+        kind = "boards" if name == "update_board" else "tasks"
+        record_id = arguments["board_id" if kind == "boards" else "task_id"]
+        current_version = instance.record_version(kind, record_id)
+        return {"content": [{"type": "text", "text": str(exc)}],
+                "structuredContent": {"error": str(exc), "id": record_id,
+                                      "current_version": current_version}, "isError": True}
     except (ValueError, KeyError) as exc:
         return {"content": [{"type": "text", "text": str(exc)}], "isError": True}
     structured = {"items": value} if isinstance(value, list) else value
@@ -109,7 +171,7 @@ def serve(service, input_stream=sys.stdin, output_stream=sys.stdout):
             elif not initialized:
                 raise ValueError("Initialize the MCP connection first")
             elif method == "tools/list":
-                result = {"tools": READ_TOOLS}
+                result = {"tools": READ_TOOLS + WRITE_TOOLS}
             elif method == "tools/call":
                 result = _call(service, request.get("params", {}))
             elif method == "ping":

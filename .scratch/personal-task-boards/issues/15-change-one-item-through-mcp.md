@@ -6,7 +6,11 @@
 
 **Status:** ready-for-agent
 
-- [ ] Explicit single-item MCP create and update requests persist to Markdown and become visible in the browser and later MCP reads.
-- [ ] MCP rejects invalid priorities, dates, status transitions, dependency cycles, and stale updates under the same rules as the web interface.
-- [ ] Mutations return clear success or error information, including the stable ID and current record version when relevant.
-- [ ] MCP contract tests cover a successful create and update and representative validation and conflict failures.
+- [x] Explicit single-item MCP create and update requests persist to Markdown and become visible in the browser and later MCP reads.
+- [x] MCP rejects invalid priorities, dates, status transitions, dependency cycles, and stale updates under the same rules as the web interface.
+- [x] Mutations return clear success or error information, including the stable ID and current record version when relevant.
+- [x] MCP contract tests cover a successful create and update and representative validation and conflict failures.
+
+## Comments
+
+- Implemented on `integration/personal-task-boards`. Verified explicit single-board/task create and versioned update persist and appear through shared reads, with representative priority/date/status/dependency-cycle validation and stale-version errors carrying the current token. `python3 tools/style.py lint` and `python3 -m unittest discover -s tests -q` pass (42 tests).
