@@ -1,6 +1,7 @@
 """Public board and task operations backed by Markdown records."""
 
 import json
+import hashlib
 import sqlite3
 import uuid
 from contextlib import closing
@@ -23,17 +24,62 @@ def _record_text(record):
 
 
 def _read_record(path):
-    lines = path.read_text(encoding="utf-8").splitlines()
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except UnicodeError as error:
+        raise ValueError(f"Invalid Markdown record: {path}: invalid UTF-8") from error
     if not lines or lines[0] != "---":
         raise ValueError(f"Invalid Markdown record: {path}")
     try:
         end = lines.index("---", 1)
-        metadata = dict(line.split(": ", 1) for line in lines[1:end])
+        pairs = [line.split(": ", 1) for line in lines[1:end]]
+        if any(len(pair) != 2 for pair in pairs) or len({pair[0] for pair in pairs}) != len(pairs):
+            raise ValueError("Invalid metadata")
+        metadata = dict(pairs)
         record = {key: json.loads(value) for key, value in metadata.items()}
     except (ValueError, json.JSONDecodeError) as error:
         raise ValueError(f"Invalid Markdown record: {path}") from error
     record["notes"] = "\n".join(lines[end + 1 :]).strip("\n")
     return record
+
+
+def _validate_record(kind, path, record):
+    def invalid(reason):
+        raise ValueError(f"Invalid Markdown record: {path}: {reason}")
+
+    if not isinstance(record.get("id"), str) or record["id"] != path.stem:
+        invalid("id must match filename")
+    if not isinstance(record.get("notes"), str):
+        invalid("notes must be Markdown text")
+    if type(record.get("priority")) is not int or not 1 <= record["priority"] <= 5:
+        invalid("priority must be an integer from 1 to 5")
+    if type(record.get("archived")) is not bool:
+        invalid("archived must be true or false")
+    if kind == "boards":
+        if not isinstance(record.get("name"), str) or not record["name"].strip():
+            invalid("name is required")
+        return
+    if not isinstance(record.get("board_id"), str) or not record["board_id"]:
+        invalid("board_id is required")
+    if not isinstance(record.get("title"), str) or not record["title"].strip():
+        invalid("title is required")
+    if record.get("status") not in ("To Do", "Doing", "Done"):
+        invalid("status must be To Do, Doing, or Done")
+    if record.get("parent_id") is not None and not isinstance(record["parent_id"], str):
+        invalid("parent_id must be a task ID or null")
+    dependencies = record.get("dependencies")
+    if not isinstance(dependencies, list) or any(not isinstance(item, str)
+                                                for item in dependencies):
+        invalid("dependencies must be a list of task IDs")
+    due_date = record.get("due_date")
+    if due_date is not None:
+        if not isinstance(due_date, str):
+            invalid("due_date must be YYYY-MM-DD or null")
+        try:
+            if date.fromisoformat(due_date).isoformat() != due_date:
+                invalid("due_date must be YYYY-MM-DD")
+        except ValueError as error:
+            invalid(f"due_date must be a valid YYYY-MM-DD date ({error})")
 
 
 class TaskBoards:
@@ -47,24 +93,47 @@ class TaskBoards:
         self.rebuild_index()
 
     def rebuild_index(self):
-        with closing(sqlite3.connect(self.index_path)) as database, database:
-            database.execute("DROP TABLE IF EXISTS records")
-            database.execute(
-                "CREATE TABLE records (id TEXT PRIMARY KEY, kind TEXT NOT NULL, "
-                "board_id TEXT, payload TEXT NOT NULL)"
-            )
-            for kind in ("boards", "tasks"):
-                for path in sorted((self.data_dir / kind).glob("*.md")):
-                    record = _read_record(path)
-                    database.execute(
-                        "INSERT INTO records VALUES (?, ?, ?, ?)",
-                        (
-                            record["id"],
-                            kind,
-                            record.get("board_id"),
-                            json.dumps(record),
-                        ),
-                    )
+        records = []
+        previous_order = {}
+        if self.index_path.exists():
+            try:
+                with closing(sqlite3.connect(self.index_path)) as database:
+                    previous_order = {row[0]: position for position, row in enumerate(
+                        database.execute("SELECT id FROM records ORDER BY rowid"))}
+            except sqlite3.DatabaseError:
+                previous_order = {}
+        for kind in ("boards", "tasks"):
+            for path in sorted((self.data_dir / kind).glob("*.md")):
+                record = _read_record(path)
+                _validate_record(kind, path, record)
+                order = previous_order.get(record["id"], len(previous_order) + path.stat().st_mtime_ns)
+                records.append((order, record["id"], kind, record.get("board_id"),
+                                json.dumps(record)))
+        records.sort(key=lambda row: row[0])
+        temporary = self.index_path.with_name(f"index.{uuid.uuid4().hex}.tmp")
+        try:
+            with closing(sqlite3.connect(temporary)) as database, database:
+                database.execute(
+                    "CREATE TABLE records (id TEXT PRIMARY KEY, kind TEXT NOT NULL, "
+                    "board_id TEXT, payload TEXT NOT NULL)"
+                )
+                database.executemany("INSERT INTO records VALUES (?, ?, ?, ?)",
+                                     (row[1:] for row in records))
+            temporary.replace(self.index_path)
+        finally:
+            temporary.unlink(missing_ok=True)
+        self._index_signature = self._record_signature()
+
+    def _record_signature(self):
+        signature = []
+        for kind in ("boards", "tasks"):
+            for path in sorted((self.data_dir / kind).glob("*.md")):
+                signature.append((kind, path.name, hashlib.sha256(path.read_bytes()).digest()))
+        return tuple(signature)
+
+    def _refresh_index(self):
+        if not self.index_path.exists() or self._record_signature() != self._index_signature:
+            self.rebuild_index()
 
     def _save(self, kind, record):
         path = self.data_dir / kind / f"{record['id']}.md"
@@ -79,6 +148,7 @@ class TaskBoards:
         return record
 
     def _get(self, kind, record_id):
+        self._refresh_index()
         with closing(sqlite3.connect(self.index_path)) as database, database:
             row = database.execute(
                 "SELECT payload FROM records WHERE id = ? AND kind = ?", (record_id, kind)
@@ -88,6 +158,7 @@ class TaskBoards:
         return json.loads(row[0])
 
     def _list(self, kind, board_id=None):
+        self._refresh_index()
         query = "SELECT payload FROM records WHERE kind = ?"
         arguments = [kind]
         if board_id is not None:

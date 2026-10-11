@@ -52,6 +52,12 @@ def make_handler(service):
             self.wfile.write(encoded)
 
         def do_GET(self):
+            try:
+                self._do_GET()
+            except ValueError as error:
+                self._send(400, _page("Invalid record", f"<h1>{html.escape(str(error))}</h1>"))
+
+        def _do_GET(self):
             parsed = urlparse(self.path)
             path = parsed.path
             if path == "/what-next":

@@ -8,6 +8,43 @@ from taskboards.service import TaskBoards
 
 
 class BoardAndTaskTests(unittest.TestCase):
+    def test_direct_markdown_edits_refresh_public_operations_and_rebuild(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            task = service.create_task(board["id"], "Repair sink")
+            board_path = Path(directory) / "boards" / f"{board['id']}.md"
+            task_path = Path(directory) / "tasks" / f"{task['id']}.md"
+            board_path.write_text(board_path.read_text().replace('name: "Home"',
+                                                           'name: "House"').replace(
+                'priority: 3', 'priority: 5'))
+            task_path.write_text(task_path.read_text().replace('title: "Repair sink"',
+                                                        'title: "Fix sink"').replace(
+                'status: "To Do"', 'status: "Doing"'))
+
+            self.assertEqual(service.get_board(board["id"])["name"], "House")
+            self.assertEqual(service.list_tasks(board["id"])[0]["title"], "Fix sink")
+            self.assertEqual(service.get_task(task["id"])["status"], "Doing")
+            self.assertEqual(service.what_next()[0]["score_components"]["board_priority"], 10)
+            (Path(directory) / "index.sqlite3").unlink()
+            service.rebuild_index()
+            self.assertEqual(service.get_board(board["id"])["name"], "House")
+            self.assertEqual(service.get_task(task["id"])["title"], "Fix sink")
+
+    def test_invalid_direct_edit_is_preserved_and_not_served_from_stale_index(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            task = service.create_task(board["id"], "Repair sink")
+            path = Path(directory) / "tasks" / f"{task['id']}.md"
+            invalid = path.read_bytes().replace(b'priority: 3', b'priority: 9')
+            path.write_bytes(invalid)
+            with self.assertRaisesRegex(ValueError, "priority.*1 to 5"):
+                service.get_task(task["id"])
+            with self.assertRaisesRegex(ValueError, "priority.*1 to 5"):
+                service.list_tasks(board["id"])
+            self.assertEqual(path.read_bytes(), invalid)
+
     def test_board_review_includes_blocked_work_and_explains_its_blockers(self):
         with tempfile.TemporaryDirectory() as directory:
             service = TaskBoards(directory)

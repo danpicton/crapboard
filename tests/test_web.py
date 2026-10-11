@@ -9,6 +9,20 @@ from taskboards.web import make_handler
 
 
 class BrowserFlowTests(unittest.TestCase):
+    def test_browser_shows_direct_edits_and_invalid_record_repair_error(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            task = service.create_task(board["id"], "Fix sink")
+            path = Path(directory) / "tasks" / f"{task['id']}.md"
+            path.write_text(path.read_text().replace('title: "Fix sink"',
+                                                      'title: "Repair sink"'))
+            self.assertIn("Repair sink", self.request(service, "GET", f"/boards/{board['id']}"))
+            path.write_text(path.read_text().replace('priority: 3', 'priority: 9'))
+            error = self.request(service, "GET", f"/boards/{board['id']}")
+            self.assertEqual(self.last_status, 400)
+            self.assertIn("priority must be an integer from 1 to 5", error)
+
     def test_owner_reviews_all_unfinished_board_work_with_blocker_explanations(self):
         with tempfile.TemporaryDirectory() as directory:
             service = TaskBoards(directory)
