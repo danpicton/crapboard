@@ -7,6 +7,34 @@ from taskboards.service import TaskBoards
 
 
 class BoardAndTaskTests(unittest.TestCase):
+    def test_archived_board_hides_tasks_and_restores_records_after_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            parent = service.create_task(board["id"], "Renovate")
+            child = service.create_task(board["id"], "Paint", parent_id=parent["id"])
+            service.update_task(child["id"], notes="Blue walls", priority=5)
+            service.set_task_status(child["id"], "Doing")
+            original_tasks = service.list_tasks(board["id"])
+
+            self.assertTrue(service.archive_board(board["id"])["archived"])
+            self.assertEqual(service.list_boards(), [])
+            self.assertEqual(service.list_tasks(board["id"]), [])
+            self.assertEqual(service.list_boards(include_archived=True)[0]["id"], board["id"])
+            self.assertCountEqual(service.list_tasks(board["id"], include_archived=True),
+                                  original_tasks)
+            self.assertTrue((Path(directory) / "boards" / f"{board['id']}.md").exists())
+            for task in original_tasks:
+                self.assertTrue((Path(directory) / "tasks" / f"{task['id']}.md").exists())
+
+            restarted = TaskBoards(directory)
+            self.assertEqual(restarted.list_boards(), [])
+            restored = restarted.restore_board(board["id"])
+            self.assertEqual(restored["id"], board["id"])
+            self.assertFalse(restored["archived"])
+            self.assertCountEqual(restarted.list_tasks(board["id"]), original_tasks)
+            self.assertEqual([task["status"] for task in original_tasks], ["To Do", "Doing"])
+
     def test_archived_task_leaves_active_list_and_restores_with_record_after_restart(self):
         with tempfile.TemporaryDirectory() as directory:
             service = TaskBoards(directory)

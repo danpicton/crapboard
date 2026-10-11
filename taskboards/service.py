@@ -99,7 +99,8 @@ class TaskBoards:
         if not name:
             raise ValueError("Board name is required")
         return self._save(
-            "boards", {"id": uuid.uuid4().hex, "name": name, "priority": 3, "notes": ""}
+            "boards", {"id": uuid.uuid4().hex, "name": name, "priority": 3,
+                       "archived": False, "notes": ""}
         )
 
     def get_board(self, board_id):
@@ -117,8 +118,24 @@ class TaskBoards:
             board["priority"] = priority
         return self._save("boards", board)
 
-    def list_boards(self):
-        return self._list("boards")
+    def list_boards(self, *, include_archived=False):
+        boards = self._list("boards")
+        return boards if include_archived else [board for board in boards
+                                                if not board.get("archived", False)]
+
+    def archive_board(self, board_id):
+        board = self.get_board(board_id)
+        if not board.get("archived", False):
+            board["archived"] = True
+            return self._save("boards", board)
+        return board
+
+    def restore_board(self, board_id):
+        board = self.get_board(board_id)
+        if board.get("archived", False):
+            board["archived"] = False
+            return self._save("boards", board)
+        return board
 
     def _validate_parent(self, board_id, parent_id, task_id=None):
         seen = {task_id} if task_id else set()
@@ -260,8 +277,10 @@ class TaskBoards:
         return saved
 
     def list_tasks(self, board_id, *, include_archived=False):
-        self.get_board(board_id)
+        board = self.get_board(board_id)
         tasks = self._list("tasks", board_id)
+        if board.get("archived", False) and not include_archived:
+            return []
         return tasks if include_archived else [task for task in tasks if not task["archived"]]
 
     def archive_task(self, task_id):

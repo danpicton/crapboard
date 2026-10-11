@@ -62,11 +62,22 @@ def make_handler(service):
                 )
                 content = (
                     "<h1>Boards</h1><ul>" + items + "</ul>"
+                    '<p><a href="/boards/archived">Archived boards</a></p>'
                     '<form method="post" action="/boards">'
                     '<input name="name" aria-label="Board name" required placeholder="New board name">'
                     '<button>Create board</button></form>'
                 )
                 self._send(200, _page("Boards", content))
+                return
+            if path == "/boards/archived":
+                boards = [board for board in service.list_boards(include_archived=True)
+                          if board.get("archived", False)]
+                items = "".join(
+                    f'<li><a href="/boards/{quote(board["id"])}">'
+                    f'{html.escape(board["name"])}</a></li>' for board in boards
+                )
+                self._send(200, _page("Archived boards", "<h1>Archived boards</h1><ul>"
+                                      + items + "</ul>"))
                 return
             if path.startswith("/tasks/"):
                 task_id = path.removeprefix("/tasks/")
@@ -172,6 +183,15 @@ def make_handler(service):
                 except KeyError:
                     self._send(404, _page("Not found", "<h1>Board not found</h1>"))
                     return
+                if board.get("archived", False):
+                    content = (
+                        f'<h1>{html.escape(board["name"])}</h1>'
+                        '<p>This board is archived.</p>'
+                        f'<form method="post" action="/boards/{quote(board_id)}/restore">'
+                        '<button>Restore board</button></form>'
+                    )
+                    self._send(200, _page(board["name"], content))
+                    return
                 columns = "".join(
                     f'<section class="column"><h2>{status}</h2><ul>'
                     + "".join(
@@ -193,6 +213,8 @@ def make_handler(service):
                     f'<input name="priority" aria-label="Board priority" type="number" '
                     f'min="1" max="5" required value="{board["priority"]}">'
                     '<button>Save board</button></form>'
+                    f'<form method="post" action="/boards/{quote(board_id)}/archive">'
+                    '<button>Archive board</button></form>'
                     f'<div class="columns">{columns}</div>'
                     f'<section><h2>Task hierarchy</h2>{_task_tree(tasks)}</section>'
                     '<form method="post" action="/tasks">'
@@ -220,6 +242,14 @@ def make_handler(service):
                 if path == "/boards":
                     board = service.create_board(fields.get("name", [""])[0])
                     location = "/boards/" + quote(board["id"])
+                elif path.startswith("/boards/") and path.endswith("/archive"):
+                    board_id = path.removeprefix("/boards/").removesuffix("/archive")
+                    service.archive_board(board_id)
+                    location = "/boards/archived"
+                elif path.startswith("/boards/") and path.endswith("/restore"):
+                    board_id = path.removeprefix("/boards/").removesuffix("/restore")
+                    service.restore_board(board_id)
+                    location = "/boards/" + quote(board_id)
                 elif path.startswith("/boards/"):
                     board_id = path.removeprefix("/boards/")
                     try:
