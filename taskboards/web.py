@@ -26,7 +26,9 @@ li{{padding:.4rem 0}}.card{{border:1px solid #d7dce3;border-radius:.5rem;padding
 
 
 def _task_tree(tasks, parent_id=None):
-    children = [task for task in tasks if task["parent_id"] == parent_id]
+    known_ids = {task["id"] for task in tasks}
+    children = [task for task in tasks if task["parent_id"] == parent_id or
+                (parent_id is None and task["parent_id"] not in known_ids)]
     if not children:
         return ""
     return "<ul>" + "".join(
@@ -127,6 +129,12 @@ def make_handler(service):
                     f'value="{html.escape(due_date, quote=True)}"></label>'
                     '<button>Save task</button></form>'
                 )
+                action = "restore" if task["archived"] else "archive"
+                label = "Restore task" if task["archived"] else "Archive task"
+                if task["archived"]:
+                    content = '<p><strong>Archived task</strong></p>' + content
+                content += (f'<form method="post" action="/tasks/{quote(task_id)}/{action}">'
+                            f'<button>{label}</button></form>')
                 content += '<h2>Subtasks</h2>' + _task_tree(tasks, task_id) + (
                     '<form method="post" action="/tasks">'
                     f'<input type="hidden" name="board_id" value="{html.escape(board["id"])}">'
@@ -174,6 +182,8 @@ def make_handler(service):
                     + '</ul></section>'
                     for status in ("To Do", "Doing", "Done")
                 )
+                archived = [task for task in service.list_tasks(board_id, include_archived=True)
+                            if task["archived"]]
                 content = (
                     f'<h1>{html.escape(board["name"])}</h1>'
                     f'<p>Priority: {board["priority"]}</p>'
@@ -190,6 +200,11 @@ def make_handler(service):
                     '<input name="title" aria-label="Task title" required placeholder="New task title">'
                     '<button>Create task</button></form>'
                 )
+                if archived:
+                    content += '<section><h2>Archived tasks</h2><ul>' + "".join(
+                        f'<li><a href="/tasks/{quote(task["id"])}">'
+                        f'{html.escape(task["title"])}</a></li>' for task in archived
+                    ) + '</ul></section>'
                 self._send(200, _page(board["name"], content))
                 return
             self._send(404, _page("Not found", "<h1>Not found</h1>"))
@@ -224,6 +239,14 @@ def make_handler(service):
                 elif path.startswith("/tasks/") and path.endswith("/status"):
                     task_id = path.removeprefix("/tasks/").removesuffix("/status")
                     service.set_task_status(task_id, fields.get("status", [""])[0])
+                    location = "/tasks/" + quote(task_id)
+                elif path.startswith("/tasks/") and path.endswith("/archive"):
+                    task_id = path.removeprefix("/tasks/").removesuffix("/archive")
+                    service.archive_task(task_id)
+                    location = "/tasks/" + quote(task_id)
+                elif path.startswith("/tasks/") and path.endswith("/restore"):
+                    task_id = path.removeprefix("/tasks/").removesuffix("/restore")
+                    service.restore_task(task_id)
                     location = "/tasks/" + quote(task_id)
                 elif path.startswith("/tasks/") and path.endswith("/move"):
                     task_id = path.removeprefix("/tasks/").removesuffix("/move")

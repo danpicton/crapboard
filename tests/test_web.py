@@ -9,6 +9,26 @@ from taskboards.web import make_handler
 
 
 class BrowserFlowTests(unittest.TestCase):
+    def test_owner_archives_and_restores_task_in_browser(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            task = service.create_task(board["id"], "Repair sink")
+            task_path = f"/tasks/{task['id']}"
+            board_path = f"/boards/{board['id']}"
+            self.assertIn("Archive task", self.request(service, "GET", task_path))
+            self.request(service, "POST", task_path + "/archive")
+            self.assertEqual(self.last_status, 303)
+            board_page = self.request(service, "GET", board_path)
+            self.assertNotIn("Repair sink", board_page.split("Task hierarchy")[0])
+            self.assertIn("Archived tasks", board_page)
+            self.assertIn(task_path, board_page)
+            self.assertIn("Restore task", self.request(service, "GET", task_path))
+            self.request(service, "POST", task_path + "/restore")
+            self.assertEqual(self.last_status, 303)
+            self.assertIn("Repair sink", self.request(service, "GET", board_path).split(
+                "Task hierarchy")[0])
+
     def test_owner_manages_cross_board_dependencies_and_sees_blockers(self):
         with tempfile.TemporaryDirectory() as directory:
             service = TaskBoards(directory)

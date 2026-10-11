@@ -208,7 +208,7 @@ class TaskBoards:
                 raise ValueError("Task has an unfinished dependency")
         if status == "Done":
             descendants = {task_id}
-            tasks = self.list_tasks(task["board_id"])
+            tasks = self.list_tasks(task["board_id"], include_archived=True)
             while True:
                 expanded = descendants | {
                     other["id"] for other in tasks if other["parent_id"] in descendants
@@ -259,9 +259,24 @@ class TaskBoards:
             self._reopen_done_ancestors(parent_id)
         return saved
 
-    def list_tasks(self, board_id):
+    def list_tasks(self, board_id, *, include_archived=False):
         self.get_board(board_id)
-        return self._list("tasks", board_id)
+        tasks = self._list("tasks", board_id)
+        return tasks if include_archived else [task for task in tasks if not task["archived"]]
+
+    def archive_task(self, task_id):
+        task = self.get_task(task_id)
+        if not task["archived"]:
+            task["archived"] = True
+            return self._save("tasks", task)
+        return task
+
+    def restore_task(self, task_id):
+        task = self.get_task(task_id)
+        if task["archived"]:
+            task["archived"] = False
+            return self._save("tasks", task)
+        return task
 
     def move_task_tree(self, task_id, destination_board_id):
         root = self.get_task(task_id)
@@ -269,7 +284,7 @@ class TaskBoards:
         if root["board_id"] == destination_board_id:
             return root
 
-        tasks = self.list_tasks(root["board_id"])
+        tasks = self.list_tasks(root["board_id"], include_archived=True)
         descendants = {task_id}
         while True:
             expanded = descendants | {

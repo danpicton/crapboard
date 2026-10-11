@@ -7,6 +7,50 @@ from taskboards.service import TaskBoards
 
 
 class BoardAndTaskTests(unittest.TestCase):
+    def test_archived_task_leaves_active_list_and_restores_with_record_after_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            task = service.create_task(board["id"], "Repair sink")
+            service.update_task(task["id"], notes="Call plumber", priority=5,
+                                due_date="2026-10-31")
+            service.set_task_status(task["id"], "Doing")
+            original = service.get_task(task["id"])
+
+            archived = service.archive_task(task["id"])
+            self.assertTrue(archived["archived"])
+            self.assertEqual(service.list_tasks(board["id"]), [])
+            self.assertTrue((Path(directory) / "tasks" / f"{task['id']}.md").exists())
+            restarted = TaskBoards(directory)
+            self.assertEqual(restarted.get_task(task["id"])["id"], original["id"])
+            restored = restarted.restore_task(task["id"])
+            self.assertEqual(restored, original)
+            self.assertEqual(restarted.list_tasks(board["id"]), [original])
+
+    def test_archived_prerequisite_keeps_dependency_link_and_completion_semantics(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            prerequisite = service.create_task(board["id"], "Repair sink")
+            dependent = service.create_task(board["id"], "Host dinner")
+            service.add_dependency(dependent["id"], prerequisite["id"])
+            service.archive_task(prerequisite["id"])
+            restarted = TaskBoards(directory)
+            self.assertEqual(restarted.get_task(dependent["id"])["dependencies"],
+                             [prerequisite["id"]])
+            self.assertEqual(restarted.unmet_dependencies(dependent["id"])[0]["id"],
+                             prerequisite["id"])
+            with self.assertRaisesRegex(ValueError, "unfinished dependency"):
+                restarted.set_task_status(dependent["id"], "Doing")
+            restarted.set_task_status(prerequisite["id"], "Done")
+            self.assertEqual(TaskBoards(directory).unmet_dependencies(dependent["id"]), [])
+            self.assertEqual(TaskBoards(directory).get_task(dependent["id"])["dependencies"],
+                             [prerequisite["id"]])
+            restored = TaskBoards(directory).restore_task(prerequisite["id"])
+            self.assertEqual(restored["status"], "Done")
+            self.assertIn(prerequisite["id"],
+                          [task["id"] for task in TaskBoards(directory).list_tasks(board["id"])])
+
     def test_cross_board_dependencies_block_new_progress_and_show_unmet_work(self):
         with tempfile.TemporaryDirectory() as directory:
             service = TaskBoards(directory)
