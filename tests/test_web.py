@@ -1,5 +1,6 @@
 import tempfile
 import unittest
+import re
 from io import BytesIO
 from pathlib import Path
 from urllib.parse import urlencode
@@ -9,6 +10,53 @@ from taskboards.web import make_handler
 
 
 class BrowserFlowTests(unittest.TestCase):
+    def test_stale_task_form_preserves_both_edits_and_can_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            task = service.create_task(board["id"], "Fix sink")
+            path = f"/tasks/{task['id']}"
+            form = self.request(service, "GET", path)
+            version = re.search(r'name="version" value="([^"]+)"', form).group(1)
+            record_path = Path(directory) / "tasks" / f"{task['id']}.md"
+            record_path.write_text(record_path.read_text().replace('title: "Fix sink"',
+                                                              'title: "Repair sink"'))
+
+            conflict = self.request(service, "POST", path, {
+                "version": version, "title": "Call plumber", "notes": "My draft",
+                "priority": "5", "due_date": "2026-10-31",
+            })
+            self.assertEqual(self.last_status, 409)
+            self.assertIn("Call plumber", conflict)
+            self.assertIn("My draft", conflict)
+            self.assertIn("Repair sink", conflict)
+            self.assertEqual(service.get_task(task["id"])["title"], "Repair sink")
+            self.assertNotIn("My draft", record_path.read_text())
+
+            current_version = re.search(r'name="version" value="([^"]+)"', conflict).group(1)
+            self.request(service, "POST", path, {
+                "version": current_version, "title": "Call plumber", "notes": "My draft",
+                "priority": "5", "due_date": "2026-10-31",
+            })
+            self.assertEqual(self.last_status, 303)
+            self.assertEqual(service.get_task(task["id"])["title"], "Call plumber")
+
+    def test_stale_board_form_preserves_newer_record(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            path = f"/boards/{board['id']}"
+            form = self.request(service, "GET", path)
+            version = re.search(r'name="version" value="([^"]+)"', form).group(1)
+            service.update_board(board["id"], name="House")
+            conflict = self.request(service, "POST", path, {
+                "version": version, "name": "Homestead", "priority": "5",
+            })
+            self.assertEqual(self.last_status, 409)
+            self.assertIn("Homestead", conflict)
+            self.assertIn("House", conflict)
+            self.assertEqual(service.get_board(board["id"])["name"], "House")
+
     def test_browser_shows_direct_edits_and_invalid_record_repair_error(self):
         with tempfile.TemporaryDirectory() as directory:
             service = TaskBoards(directory)

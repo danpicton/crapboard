@@ -6,7 +6,35 @@ import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlparse
 
-from .service import TaskBoards
+from .service import ConflictError, TaskBoards
+
+
+def _task_edit_form(task_id, values, version):
+    due_date = values["due_date"] or ""
+    return (
+        f'<form class="task-form" method="post" action="/tasks/{quote(task_id)}">'
+        f'<input type="hidden" name="version" value="{html.escape(version, quote=True)}">'
+        f'<label>Title <input name="title" required '
+        f'value="{html.escape(values["title"], quote=True)}"></label>'
+        f'<label>Notes <textarea name="notes">{html.escape(values["notes"])}</textarea></label>'
+        f'<label>Priority <input name="priority" type="number" min="1" max="5" '
+        f'required value="{html.escape(str(values["priority"]), quote=True)}"></label>'
+        f'<label>Due date <input name="due_date" type="date" '
+        f'value="{html.escape(due_date, quote=True)}"></label>'
+        '<button>Save task</button></form>'
+    )
+
+
+def _board_edit_form(board_id, values, version):
+    return (
+        f'<form method="post" action="/boards/{quote(board_id)}">'
+        f'<input type="hidden" name="version" value="{html.escape(version, quote=True)}">'
+        f'<input name="name" aria-label="Board name" required '
+        f'value="{html.escape(values["name"], quote=True)}">'
+        f'<input name="priority" aria-label="Board priority" type="number" '
+        f'min="1" max="5" required value="{html.escape(str(values["priority"]), quote=True)}">'
+        '<button>Save board</button></form>'
+    )
 
 
 def _page(title, content):
@@ -153,7 +181,6 @@ def make_handler(service):
                 except KeyError:
                     self._send(404, _page("Not found", "<h1>Task not found</h1>"))
                     return
-                due_date = task["due_date"] or ""
                 parent_link = ""
                 if task["parent_id"]:
                     parent = service.get_task(task["parent_id"])
@@ -195,15 +222,7 @@ def make_handler(service):
                         for status in ("To Do", "Doing", "Done")
                     )
                     + '</select></label><button>Change status</button></form>'
-                    f'<form class="task-form" method="post" action="/tasks/{quote(task_id)}">'
-                    f'<label>Title <input name="title" required '
-                    f'value="{html.escape(task["title"], quote=True)}"></label>'
-                    f'<label>Notes <textarea name="notes">{html.escape(task["notes"])}</textarea></label>'
-                    f'<label>Priority <input name="priority" type="number" min="1" max="5" '
-                    f'required value="{task["priority"]}"></label>'
-                    f'<label>Due date <input name="due_date" type="date" '
-                    f'value="{html.escape(due_date, quote=True)}"></label>'
-                    '<button>Save task</button></form>'
+                    + _task_edit_form(task_id, task, service.record_version("tasks", task_id))
                 )
                 action = "restore" if task["archived"] else "archive"
                 label = "Restore task" if task["archived"] else "Archive task"
@@ -276,12 +295,8 @@ def make_handler(service):
                     'What next on this board</a></p>'
                     f'<p><a href="/boards/{quote(board_id)}/review">'
                     'Review unfinished work</a></p>'
-                    f'<form method="post" action="/boards/{quote(board_id)}">'
-                    f'<input name="name" aria-label="Board name" required '
-                    f'value="{html.escape(board["name"], quote=True)}">'
-                    f'<input name="priority" aria-label="Board priority" type="number" '
-                    f'min="1" max="5" required value="{board["priority"]}">'
-                    '<button>Save board</button></form>'
+                    + _board_edit_form(board_id, board, service.record_version("boards", board_id))
+                    +
                     f'<form method="post" action="/boards/{quote(board_id)}/archive">'
                     '<button>Archive board</button></form>'
                     f'<div class="columns">{columns}</div>'
@@ -326,7 +341,8 @@ def make_handler(service):
                     except ValueError as error:
                         raise ValueError("Board priority must be an integer from 1 to 5") from error
                     service.update_board(
-                        board_id, name=fields.get("name", [""])[0], priority=priority
+                        board_id, name=fields.get("name", [""])[0], priority=priority,
+                        expected_version=fields.get("version", [None])[0],
                     )
                     location = "/boards/" + quote(board_id)
                 elif path == "/tasks":
@@ -371,11 +387,42 @@ def make_handler(service):
                         notes=fields.get("notes", [""])[0],
                         priority=priority,
                         due_date=fields.get("due_date", [""])[0] or None,
+                        expected_version=fields.get("version", [None])[0],
                     )
                     location = "/tasks/" + quote(task_id)
                 else:
                     self._send(404, _page("Not found", "<h1>Not found</h1>"))
                     return
+            except ConflictError:
+                if path.startswith("/tasks/"):
+                    task_id = path.removeprefix("/tasks/")
+                    current = service.get_task(task_id)
+                    draft = {key: fields.get(key, [""])[0]
+                             for key in ("title", "notes", "priority", "due_date")}
+                    current_details = (
+                        f'<h2>Current record</h2><p>Title: {html.escape(current["title"])}</p>'
+                        f'<p>Priority: {current["priority"]}</p>'
+                        f'<p>Due date: {html.escape(current["due_date"] or "none")}</p>'
+                        f'<h3>Notes</h3><pre>{html.escape(current["notes"])}</pre>'
+                    )
+                    retry = _task_edit_form(task_id, draft,
+                                            service.record_version("tasks", task_id))
+                else:
+                    board_id = path.removeprefix("/boards/")
+                    current = service.get_board(board_id)
+                    draft = {key: fields.get(key, [""])[0] for key in ("name", "priority")}
+                    current_details = (
+                        f'<h2>Current record</h2><p>Name: {html.escape(current["name"])}</p>'
+                        f'<p>Priority: {current["priority"]}</p>'
+                    )
+                    retry = _board_edit_form(board_id, draft,
+                                             service.record_version("boards", board_id))
+                content = ('<h1>Save conflict</h1><p>The record changed while you were editing. '
+                           'Compare your unsaved values below with the current record. '
+                           'Edit your values and save again to apply them.</p>'
+                           + current_details + '<h2>Your unsaved values</h2>' + retry)
+                self._send(409, _page("Save conflict", content))
+                return
             except (ValueError, KeyError) as error:
                 self._send(400, _page("Invalid request", f"<h1>{html.escape(str(error))}</h1>"))
                 return

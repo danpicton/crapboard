@@ -11,6 +11,10 @@ from pathlib import Path
 
 _UNSET = object()
 
+
+class ConflictError(ValueError):
+    """The Markdown record changed since an editor read it."""
+
 # Keep score policy separate from stored priorities so ranking can be tuned later.
 RANKING_WEIGHTS = {"board_priority": 2, "overdue": 6, "today": 4, "near_due": 2}
 
@@ -147,6 +151,18 @@ class TaskBoards:
             )
         return record
 
+    def record_version(self, kind, record_id):
+        """Return a token for the exact Markdown bytes currently on disk."""
+        if kind not in ("boards", "tasks"):
+            raise ValueError("Unknown record kind")
+        self._get(kind, record_id)
+        path = self.data_dir / kind / f"{record_id}.md"
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    def _check_version(self, kind, record_id, expected_version):
+        if expected_version is not None and self.record_version(kind, record_id) != expected_version:
+            raise ConflictError("This record changed since the editor opened it")
+
     def _get(self, kind, record_id):
         self._refresh_index()
         with closing(sqlite3.connect(self.index_path)) as database, database:
@@ -180,8 +196,9 @@ class TaskBoards:
     def get_board(self, board_id):
         return self._get("boards", board_id)
 
-    def update_board(self, board_id, *, name=None, priority=None):
+    def update_board(self, board_id, *, name=None, priority=None, expected_version=None):
         board = self.get_board(board_id)
+        self._check_version("boards", board_id, expected_version)
         if name is not None:
             if not isinstance(name, str) or not name.strip():
                 raise ValueError("Board name is required")
@@ -317,8 +334,9 @@ class TaskBoards:
         return saved
 
     def update_task(self, task_id, *, title=None, notes=None, priority=None,
-                    due_date=_UNSET, parent_id=_UNSET):
+                    due_date=_UNSET, parent_id=_UNSET, expected_version=None):
         task = self.get_task(task_id)
+        self._check_version("tasks", task_id, expected_version)
         if parent_id is not _UNSET:
             self._validate_parent(task["board_id"], parent_id, task_id)
             task["parent_id"] = parent_id

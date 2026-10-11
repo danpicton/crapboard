@@ -4,10 +4,24 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
-from taskboards.service import TaskBoards
+from taskboards.service import ConflictError, TaskBoards
 
 
 class BoardAndTaskTests(unittest.TestCase):
+    def test_stale_task_update_rejects_direct_markdown_edit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            task = service.create_task(board["id"], "Fix sink")
+            version = service.record_version("tasks", task["id"])
+            path = Path(directory) / "tasks" / f"{task['id']}.md"
+            path.write_text(path.read_text().replace('title: "Fix sink"',
+                                                      'title: "Repair sink"'))
+            with self.assertRaises(ConflictError):
+                service.update_task(task["id"], title="Call plumber",
+                                    expected_version=version)
+            self.assertEqual(service.get_task(task["id"])["title"], "Repair sink")
+
     def test_direct_markdown_edits_refresh_public_operations_and_rebuild(self):
         with tempfile.TemporaryDirectory() as directory:
             service = TaskBoards(directory)
