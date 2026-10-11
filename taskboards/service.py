@@ -120,12 +120,33 @@ class TaskBoards:
     def list_boards(self):
         return self._list("boards")
 
-    def create_task(self, board_id, title):
+    def _validate_parent(self, board_id, parent_id, task_id=None):
+        seen = {task_id} if task_id else set()
+        current_id = parent_id
+        while current_id is not None:
+            if current_id in seen:
+                raise ValueError("Task parent cycle is not allowed")
+            seen.add(current_id)
+            parent = self.get_task(current_id)
+            if parent["board_id"] != board_id:
+                raise ValueError("A subtask parent must be on the same board")
+            current_id = parent["parent_id"]
+
+    def _reopen_done_ancestors(self, parent_id):
+        while parent_id is not None:
+            parent = self.get_task(parent_id)
+            if parent["status"] == "Done":
+                parent["status"] = "To Do"
+                self._save("tasks", parent)
+            parent_id = parent["parent_id"]
+
+    def create_task(self, board_id, title, *, parent_id=None):
         self.get_board(board_id)
         title = title.strip()
         if not title:
             raise ValueError("Task title is required")
-        return self._save(
+        self._validate_parent(board_id, parent_id)
+        task = self._save(
             "tasks",
             {
                 "id": uuid.uuid4().hex,
@@ -134,12 +155,14 @@ class TaskBoards:
                 "status": "To Do",
                 "priority": 3,
                 "due_date": None,
-                "parent_id": None,
+                "parent_id": parent_id,
                 "dependencies": [],
                 "archived": False,
                 "notes": "",
             },
         )
+        self._reopen_done_ancestors(parent_id)
+        return task
 
     def get_task(self, task_id):
         return self._get("tasks", task_id)
@@ -148,11 +171,31 @@ class TaskBoards:
         if status not in ("To Do", "Doing", "Done"):
             raise ValueError("Task status must be To Do, Doing, or Done")
         task = self.get_task(task_id)
+        if status == "Done":
+            descendants = {task_id}
+            tasks = self.list_tasks(task["board_id"])
+            while True:
+                expanded = descendants | {
+                    other["id"] for other in tasks if other["parent_id"] in descendants
+                }
+                if expanded == descendants:
+                    break
+                descendants = expanded
+            if any(other["id"] != task_id and other["id"] in descendants
+                   and other["status"] != "Done" for other in tasks):
+                raise ValueError("A parent cannot be Done with unfinished descendants")
         task["status"] = status
-        return self._save("tasks", task)
+        saved = self._save("tasks", task)
+        if status != "Done":
+            self._reopen_done_ancestors(task["parent_id"])
+        return saved
 
-    def update_task(self, task_id, *, title=None, notes=None, priority=None, due_date=_UNSET):
+    def update_task(self, task_id, *, title=None, notes=None, priority=None,
+                    due_date=_UNSET, parent_id=_UNSET):
         task = self.get_task(task_id)
+        if parent_id is not _UNSET:
+            self._validate_parent(task["board_id"], parent_id, task_id)
+            task["parent_id"] = parent_id
         if title is not None:
             if not isinstance(title, str) or not title.strip():
                 raise ValueError("Task title is required")
@@ -176,7 +219,10 @@ class TaskBoards:
                 if parsed.isoformat() != due_date:
                     raise ValueError("Task due date must be YYYY-MM-DD")
             task["due_date"] = due_date
-        return self._save("tasks", task)
+        saved = self._save("tasks", task)
+        if parent_id is not _UNSET and task["status"] != "Done":
+            self._reopen_done_ancestors(parent_id)
+        return saved
 
     def list_tasks(self, board_id):
         self.get_board(board_id)

@@ -6,6 +6,55 @@ from taskboards.service import TaskBoards
 
 
 class BoardAndTaskTests(unittest.TestCase):
+    def test_nested_tasks_keep_details_and_completion_rules(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            parent = service.create_task(board["id"], "Renovate")
+            child = service.create_task(board["id"], "Paint", parent_id=parent["id"])
+            grandchild = service.create_task(board["id"], "Prime", parent_id=child["id"])
+            service.update_task(grandchild["id"], notes="Two coats", priority=5,
+                                due_date="2026-10-31")
+            self.assertEqual(service.get_task(grandchild["id"])["parent_id"], child["id"])
+            self.assertEqual(TaskBoards(directory).get_task(grandchild["id"])["notes"], "Two coats")
+            self.assertEqual(service.get_task(grandchild["id"])["priority"], 5)
+            self.assertEqual(service.get_task(grandchild["id"])["due_date"], "2026-10-31")
+            with self.assertRaisesRegex(ValueError, "unfinished"):
+                service.set_task_status(parent["id"], "Done")
+            with self.assertRaisesRegex(ValueError, "unfinished"):
+                service.set_task_status(child["id"], "Done")
+            service.set_task_status(grandchild["id"], "Done")
+            service.set_task_status(child["id"], "Done")
+            service.set_task_status(parent["id"], "Done")
+            service.set_task_status(grandchild["id"], "Doing")
+            self.assertEqual(service.get_task(child["id"])["status"], "To Do")
+            self.assertEqual(service.get_task(parent["id"])["status"], "To Do")
+
+    def test_subtasks_reject_cross_board_parents_and_cycles(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            home = service.create_board("Home")
+            work = service.create_board("Work")
+            parent = service.create_task(home["id"], "Renovate")
+            child = service.create_task(home["id"], "Paint", parent_id=parent["id"])
+            with self.assertRaisesRegex(ValueError, "same board"):
+                service.create_task(work["id"], "Wrong", parent_id=parent["id"])
+            with self.assertRaisesRegex(ValueError, "cycle"):
+                service.update_task(parent["id"], parent_id=child["id"])
+            with self.assertRaisesRegex(ValueError, "cycle"):
+                service.update_task(child["id"], parent_id=child["id"])
+            self.assertIsNone(service.get_task(parent["id"])["parent_id"])
+
+    def test_creating_unfinished_subtask_reopens_done_parent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            parent = service.create_task(board["id"], "Renovate")
+            service.set_task_status(parent["id"], "Done")
+            child = service.create_task(board["id"], "Paint", parent_id=parent["id"])
+            self.assertEqual(child["status"], "To Do")
+            self.assertEqual(TaskBoards(directory).get_task(parent["id"])["status"], "To Do")
+
     def test_task_status_persists_and_invalid_status_preserves_record(self):
         with tempfile.TemporaryDirectory() as directory:
             service = TaskBoards(directory)

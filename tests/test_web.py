@@ -9,6 +9,32 @@ from taskboards.web import make_handler
 
 
 class BrowserFlowTests(unittest.TestCase):
+    def test_owner_creates_nested_subtasks_and_sees_hierarchy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            parent = service.create_task(board["id"], "Renovate")
+            parent_page = self.request(service, "GET", f"/tasks/{parent['id']}")
+            self.assertIn('name="parent_id"', parent_page)
+            self.request(service, "POST", "/tasks", {
+                "board_id": board["id"], "parent_id": parent["id"], "title": "Paint",
+            })
+            child = next(task for task in service.list_tasks(board["id"])
+                         if task["parent_id"] == parent["id"])
+            self.assertEqual(self.last_status, 303)
+            self.request(service, "POST", "/tasks", {
+                "board_id": board["id"], "parent_id": child["id"], "title": "Prime",
+            })
+            board_page = self.request(service, "GET", f"/boards/{board['id']}")
+            self.assertIn("Task hierarchy", board_page)
+            self.assertLess(board_page.index("Renovate", board_page.index("Task hierarchy")),
+                            board_page.index("Paint", board_page.index("Task hierarchy")))
+            self.assertIn("Prime", self.request(service, "GET", f"/tasks/{child['id']}"))
+            error = self.request(service, "POST", f"/tasks/{parent['id']}/status",
+                                 {"status": "Done"})
+            self.assertEqual(self.last_status, 400)
+            self.assertIn("unfinished", error)
+
     def test_owner_creates_board_and_task_then_changes_status_in_browser(self):
         with tempfile.TemporaryDirectory() as directory:
             service = TaskBoards(directory)

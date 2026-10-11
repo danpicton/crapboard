@@ -25,6 +25,17 @@ li{{padding:.4rem 0}}.card{{border:1px solid #d7dce3;border-radius:.5rem;padding
 </style></head><body><header><a href="/">Task boards</a></header>{content}</body></html>"""
 
 
+def _task_tree(tasks, parent_id=None):
+    children = [task for task in tasks if task["parent_id"] == parent_id]
+    if not children:
+        return ""
+    return "<ul>" + "".join(
+        f'<li><a href="/tasks/{quote(task["id"])}">{html.escape(task["title"])}</a> '
+        f'<small>{html.escape(task["status"])}</small>'
+        f'{_task_tree(tasks, task["id"])}</li>' for task in children
+    ) + "</ul>"
+
+
 def make_handler(service):
     class Handler(BaseHTTPRequestHandler):
         def _send(self, status, body, location=None):
@@ -60,11 +71,17 @@ def make_handler(service):
                 try:
                     task = service.get_task(task_id)
                     board = service.get_board(task["board_id"])
+                    tasks = service.list_tasks(board["id"])
                 except KeyError:
                     self._send(404, _page("Not found", "<h1>Task not found</h1>"))
                     return
                 due_date = task["due_date"] or ""
-                content = (
+                parent_link = ""
+                if task["parent_id"]:
+                    parent = service.get_task(task["parent_id"])
+                    parent_link = (f'<p>Subtask of <a href="/tasks/{quote(parent["id"])}">'
+                                   f'{html.escape(parent["title"])}</a></p>')
+                content = parent_link + (
                     f'<p><a href="/boards/{quote(board["id"])}">'
                     f'{html.escape(board["name"])}</a></p>'
                     f'<h1>{html.escape(task["title"])}</h1>'
@@ -85,6 +102,13 @@ def make_handler(service):
                     f'<label>Due date <input name="due_date" type="date" '
                     f'value="{html.escape(due_date, quote=True)}"></label>'
                     '<button>Save task</button></form>'
+                )
+                content += '<h2>Subtasks</h2>' + _task_tree(tasks, task_id) + (
+                    '<form method="post" action="/tasks">'
+                    f'<input type="hidden" name="board_id" value="{html.escape(board["id"])}">'
+                    f'<input type="hidden" name="parent_id" value="{html.escape(task_id)}">'
+                    '<input name="title" aria-label="Subtask title" required '
+                    'placeholder="New subtask title"><button>Create subtask</button></form>'
                 )
                 self._send(200, _page(task["title"], content))
                 return
@@ -116,6 +140,7 @@ def make_handler(service):
                     f'min="1" max="5" required value="{board["priority"]}">'
                     '<button>Save board</button></form>'
                     f'<div class="columns">{columns}</div>'
+                    f'<section><h2>Task hierarchy</h2>{_task_tree(tasks)}</section>'
                     '<form method="post" action="/tasks">'
                     f'<input type="hidden" name="board_id" value="{html.escape(board_id)}">'
                     '<input name="title" aria-label="Task title" required placeholder="New task title">'
@@ -148,8 +173,10 @@ def make_handler(service):
                     location = "/boards/" + quote(board_id)
                 elif path == "/tasks":
                     board_id = fields.get("board_id", [""])[0]
-                    service.create_task(board_id, fields.get("title", [""])[0])
-                    location = "/boards/" + quote(board_id)
+                    parent_id = fields.get("parent_id", [""])[0] or None
+                    task = service.create_task(board_id, fields.get("title", [""])[0],
+                                               parent_id=parent_id)
+                    location = "/tasks/" + quote(task["id"]) if parent_id else "/boards/" + quote(board_id)
                 elif path.startswith("/tasks/") and path.endswith("/status"):
                     task_id = path.removeprefix("/tasks/").removesuffix("/status")
                     service.set_task_status(task_id, fields.get("status", [""])[0])
