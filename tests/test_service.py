@@ -7,6 +7,54 @@ from taskboards.service import TaskBoards
 
 
 class BoardAndTaskTests(unittest.TestCase):
+    def test_cross_board_dependencies_block_new_progress_and_show_unmet_work(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            home = service.create_board("Home")
+            work = service.create_board("Work")
+            prerequisite = service.create_task(home["id"], "Repair sink")
+            dependent = service.create_task(work["id"], "Host dinner")
+            service.add_dependency(dependent["id"], prerequisite["id"])
+            self.assertEqual(service.get_task(dependent["id"])["dependencies"],
+                             [prerequisite["id"]])
+            self.assertEqual(service.unmet_dependencies(dependent["id"]), [prerequisite])
+            for status in ("Doing", "Done"):
+                with self.assertRaisesRegex(ValueError, "unfinished dependency"):
+                    service.set_task_status(dependent["id"], status)
+            service.update_task(dependent["id"], notes="Prepare menu")
+            self.assertEqual(TaskBoards(directory).get_task(dependent["id"])["notes"],
+                             "Prepare menu")
+            service.set_task_status(prerequisite["id"], "Done")
+            self.assertEqual(service.unmet_dependencies(dependent["id"]), [])
+            service.set_task_status(dependent["id"], "Doing")
+            service.set_task_status(prerequisite["id"], "To Do")
+            self.assertEqual(service.get_task(dependent["id"])["status"], "Doing")
+            self.assertEqual(service.unmet_dependencies(dependent["id"]),
+                             [service.get_task(prerequisite["id"])])
+            with self.assertRaisesRegex(ValueError, "unfinished dependency"):
+                service.set_task_status(dependent["id"], "Done")
+            self.assertEqual(service.get_task(dependent["id"])["status"], "Doing")
+
+    def test_dependency_cycles_are_rejected_without_changing_records(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            first = service.create_task(board["id"], "First")
+            second = service.create_task(board["id"], "Second")
+            third = service.create_task(board["id"], "Third")
+            service.add_dependency(first["id"], second["id"])
+            service.add_dependency(second["id"], third["id"])
+            for task_id, dependency_id in ((third["id"], first["id"]),
+                                           (second["id"], first["id"]),
+                                           (first["id"], first["id"])):
+                with self.assertRaisesRegex(ValueError, "cycle"):
+                    service.add_dependency(task_id, dependency_id)
+            restarted = TaskBoards(directory)
+            self.assertEqual(restarted.get_task(third["id"])["dependencies"], [])
+            self.assertEqual(restarted.get_task(first["id"])["dependencies"], [second["id"]])
+            service.remove_dependency(first["id"], second["id"])
+            self.assertEqual(TaskBoards(directory).get_task(first["id"])["dependencies"], [])
+
     def test_moving_nested_task_tree_preserves_ids_and_parents_after_restart(self):
         with tempfile.TemporaryDirectory() as directory:
             service = TaskBoards(directory)

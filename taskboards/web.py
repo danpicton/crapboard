@@ -81,6 +81,30 @@ def make_handler(service):
                     parent = service.get_task(task["parent_id"])
                     parent_link = (f'<p>Subtask of <a href="/tasks/{quote(parent["id"])}">'
                                    f'{html.escape(parent["title"])}</a></p>')
+                prerequisites = [service.get_task(item) for item in task["dependencies"]]
+                unmet = service.unmet_dependencies(task_id)
+                dependency_items = "".join(
+                    f'<li><a href="/tasks/{quote(item["id"])}">'
+                    f'{html.escape(item["title"])}</a> '
+                    f'<small>{html.escape(item["status"])}</small>'
+                    f'<form method="post" action="/tasks/{quote(task_id)}/dependencies/remove">'
+                    f'<input type="hidden" name="dependency_id" value="{item["id"]}">'
+                    '<button>Remove</button></form></li>' for item in prerequisites
+                )
+                available = [item for board_item in service.list_boards()
+                             for item in service.list_tasks(board_item["id"])
+                             if item["id"] != task_id and item["id"] not in task["dependencies"]]
+                dependency_options = "".join(
+                    f'<option value="{item["id"]}">'
+                    f'{html.escape(service.get_board(item["board_id"])["name"])}: '
+                    f'{html.escape(item["title"])}</option>' for item in available
+                )
+                blocker_warning = ""
+                if unmet:
+                    blocker_warning = '<p><strong>Blocked by:</strong> ' + ", ".join(
+                        f'<a href="/tasks/{quote(item["id"])}">{html.escape(item["title"])}</a>'
+                        for item in unmet
+                    ) + '</p>'
                 content = parent_link + (
                     f'<p><a href="/boards/{quote(board["id"])}">'
                     f'{html.escape(board["name"])}</a></p>'
@@ -110,6 +134,13 @@ def make_handler(service):
                     '<input name="title" aria-label="Subtask title" required '
                     'placeholder="New subtask title"><button>Create subtask</button></form>'
                 )
+                content += (blocker_warning + '<h2>Prerequisites</h2><ul>' + dependency_items + '</ul>')
+                if available:
+                    content += (
+                        f'<form method="post" action="/tasks/{quote(task_id)}/dependencies">'
+                        '<label>Add prerequisite <select name="dependency_id">'
+                        f'{dependency_options}</select></label><button>Add</button></form>'
+                    )
                 destinations = [other for other in service.list_boards()
                                 if other["id"] != board["id"]]
                 if destinations:
@@ -197,6 +228,14 @@ def make_handler(service):
                 elif path.startswith("/tasks/") and path.endswith("/move"):
                     task_id = path.removeprefix("/tasks/").removesuffix("/move")
                     service.move_task_tree(task_id, fields.get("destination_board_id", [""])[0])
+                    location = "/tasks/" + quote(task_id)
+                elif path.startswith("/tasks/") and path.endswith("/dependencies/remove"):
+                    task_id = path.removeprefix("/tasks/").removesuffix("/dependencies/remove")
+                    service.remove_dependency(task_id, fields.get("dependency_id", [""])[0])
+                    location = "/tasks/" + quote(task_id)
+                elif path.startswith("/tasks/") and path.endswith("/dependencies"):
+                    task_id = path.removeprefix("/tasks/").removesuffix("/dependencies")
+                    service.add_dependency(task_id, fields.get("dependency_id", [""])[0])
                     location = "/tasks/" + quote(task_id)
                 elif path.startswith("/tasks/"):
                     task_id = path.removeprefix("/tasks/")

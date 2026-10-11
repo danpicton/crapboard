@@ -9,6 +9,35 @@ from taskboards.web import make_handler
 
 
 class BrowserFlowTests(unittest.TestCase):
+    def test_owner_manages_cross_board_dependencies_and_sees_blockers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            home = service.create_board("Home")
+            work = service.create_board("Work")
+            prerequisite = service.create_task(home["id"], "Repair sink")
+            dependent = service.create_task(work["id"], "Host dinner")
+            path = f"/tasks/{dependent['id']}"
+            self.assertIn(prerequisite["id"], self.request(service, "GET", path))
+            self.request(service, "POST", path + "/dependencies",
+                         {"dependency_id": prerequisite["id"]})
+            self.assertEqual(self.last_status, 303)
+            page = self.request(service, "GET", path)
+            self.assertIn("Blocked by", page)
+            self.assertIn("Repair sink", page)
+            self.assertIn('name="dependency_id"', page)
+            error = self.request(service, "POST", path + "/status", {"status": "Doing"})
+            self.assertEqual(self.last_status, 400)
+            self.assertIn("unfinished dependency", error)
+            cycle = self.request(service, "POST",
+                                 f"/tasks/{prerequisite['id']}/dependencies",
+                                 {"dependency_id": dependent["id"]})
+            self.assertEqual(self.last_status, 400)
+            self.assertIn("cycle", cycle)
+            self.request(service, "POST", path + "/dependencies/remove",
+                         {"dependency_id": prerequisite["id"]})
+            self.assertEqual(self.last_status, 303)
+            self.assertNotIn("Blocked by", self.request(service, "GET", path))
+
     def test_owner_moves_task_tree_between_boards_in_browser(self):
         with tempfile.TemporaryDirectory() as directory:
             service = TaskBoards(directory)

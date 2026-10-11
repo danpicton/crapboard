@@ -167,10 +167,45 @@ class TaskBoards:
     def get_task(self, task_id):
         return self._get("tasks", task_id)
 
+    def unmet_dependencies(self, task_id):
+        task = self.get_task(task_id)
+        return [dependency for dependency in
+                (self.get_task(dependency_id) for dependency_id in task["dependencies"])
+                if dependency["status"] != "Done"]
+
+    def add_dependency(self, task_id, dependency_id):
+        task = self.get_task(task_id)
+        self.get_task(dependency_id)
+        if task_id == dependency_id:
+            raise ValueError("Dependency cycle is not allowed")
+        if dependency_id in task["dependencies"]:
+            return task
+        pending = [dependency_id]
+        seen = set()
+        while pending:
+            current_id = pending.pop()
+            if current_id == task_id:
+                raise ValueError("Dependency cycle is not allowed")
+            if current_id not in seen:
+                seen.add(current_id)
+                pending.extend(self.get_task(current_id)["dependencies"])
+        task["dependencies"].append(dependency_id)
+        return self._save("tasks", task)
+
+    def remove_dependency(self, task_id, dependency_id):
+        task = self.get_task(task_id)
+        if dependency_id in task["dependencies"]:
+            task["dependencies"].remove(dependency_id)
+            return self._save("tasks", task)
+        return task
+
     def set_task_status(self, task_id, status):
         if status not in ("To Do", "Doing", "Done"):
             raise ValueError("Task status must be To Do, Doing, or Done")
         task = self.get_task(task_id)
+        if status in ("Doing", "Done") and status != task["status"]:
+            if self.unmet_dependencies(task_id):
+                raise ValueError("Task has an unfinished dependency")
         if status == "Done":
             descendants = {task_id}
             tasks = self.list_tasks(task["board_id"])
