@@ -110,6 +110,19 @@ def make_handler(service):
                     '<input name="title" aria-label="Subtask title" required '
                     'placeholder="New subtask title"><button>Create subtask</button></form>'
                 )
+                destinations = [other for other in service.list_boards()
+                                if other["id"] != board["id"]]
+                if destinations:
+                    options = "".join(
+                        f'<option value="{html.escape(other["id"], quote=True)}">'
+                        f'{html.escape(other["name"])}</option>' for other in destinations
+                    )
+                    content += (
+                        f'<form method="post" action="/tasks/{quote(task_id)}/move">'
+                        '<label>Move task tree to board '
+                        f'<select name="destination_board_id">{options}</select></label>'
+                        '<button>Move task tree</button></form>'
+                    )
                 self._send(200, _page(task["title"], content))
                 return
             if path.startswith("/boards/"):
@@ -180,6 +193,10 @@ def make_handler(service):
                 elif path.startswith("/tasks/") and path.endswith("/status"):
                     task_id = path.removeprefix("/tasks/").removesuffix("/status")
                     service.set_task_status(task_id, fields.get("status", [""])[0])
+                    location = "/tasks/" + quote(task_id)
+                elif path.startswith("/tasks/") and path.endswith("/move"):
+                    task_id = path.removeprefix("/tasks/").removesuffix("/move")
+                    service.move_task_tree(task_id, fields.get("destination_board_id", [""])[0])
                     location = "/tasks/" + quote(task_id)
                 elif path.startswith("/tasks/"):
                     task_id = path.removeprefix("/tasks/")

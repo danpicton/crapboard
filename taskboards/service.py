@@ -227,3 +227,55 @@ class TaskBoards:
     def list_tasks(self, board_id):
         self.get_board(board_id)
         return self._list("tasks", board_id)
+
+    def move_task_tree(self, task_id, destination_board_id):
+        root = self.get_task(task_id)
+        self.get_board(destination_board_id)
+        if root["board_id"] == destination_board_id:
+            return root
+
+        tasks = self.list_tasks(root["board_id"])
+        descendants = {task_id}
+        while True:
+            expanded = descendants | {
+                task["id"] for task in tasks if task["parent_id"] in descendants
+            }
+            if expanded == descendants:
+                break
+            descendants = expanded
+        moved = []
+        for task in tasks:
+            if task["id"] in descendants:
+                task["board_id"] = destination_board_id
+                if task["id"] == task_id:
+                    task["parent_id"] = None
+                moved.append(task)
+
+        staged = []
+        replaced = []
+        try:
+            for task in moved:
+                path = self.data_dir / "tasks" / f"{task['id']}.md"
+                temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+                original = path.read_bytes()
+                temporary.write_text(_record_text(task), encoding="utf-8")
+                staged.append((path, temporary, original))
+            with closing(sqlite3.connect(self.index_path)) as database, database:
+                for path, temporary, original in staged:
+                    temporary.replace(path)
+                    replaced.append((path, original))
+                for task in moved:
+                    database.execute(
+                        "UPDATE records SET board_id = ?, payload = ? WHERE id = ? AND kind = 'tasks'",
+                        (destination_board_id, json.dumps(task), task["id"]),
+                    )
+        except Exception:
+            for path, original in reversed(replaced):
+                recovery = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
+                recovery.write_bytes(original)
+                recovery.replace(path)
+            raise
+        finally:
+            for _, temporary, _ in staged:
+                temporary.unlink(missing_ok=True)
+        return next(task for task in moved if task["id"] == task_id)

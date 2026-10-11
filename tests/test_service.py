@@ -1,11 +1,74 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from taskboards.service import TaskBoards
 
 
 class BoardAndTaskTests(unittest.TestCase):
+    def test_moving_nested_task_tree_preserves_ids_and_parents_after_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            home = service.create_board("Home")
+            work = service.create_board("Work")
+            ancestor = service.create_task(home["id"], "House")
+            root = service.create_task(home["id"], "Renovate", parent_id=ancestor["id"])
+            child = service.create_task(home["id"], "Paint", parent_id=root["id"])
+            grandchild = service.create_task(home["id"], "Prime", parent_id=child["id"])
+            other = service.create_task(home["id"], "Garden")
+
+            service.move_task_tree(root["id"], work["id"])
+
+            restarted = TaskBoards(directory)
+            moved = {task["id"]: task for task in restarted.list_tasks(work["id"])}
+            self.assertEqual(set(moved), {root["id"], child["id"], grandchild["id"]})
+            self.assertIsNone(moved[root["id"]]["parent_id"])
+            self.assertEqual(moved[child["id"]]["parent_id"], root["id"])
+            self.assertEqual(moved[grandchild["id"]]["parent_id"], child["id"])
+            self.assertEqual({task["id"] for task in restarted.list_tasks(home["id"])},
+                             {ancestor["id"], other["id"]})
+
+    def test_invalid_tree_move_keeps_original_tree(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            home = service.create_board("Home")
+            parent = service.create_task(home["id"], "Renovate")
+            child = service.create_task(home["id"], "Paint", parent_id=parent["id"])
+            with self.assertRaises(KeyError):
+                service.move_task_tree(parent["id"], "missing")
+            restarted = TaskBoards(directory)
+            self.assertEqual(restarted.get_task(parent["id"]), parent)
+            self.assertEqual(restarted.get_task(child["id"]), child)
+
+    def test_failed_tree_move_restores_all_records(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            home = service.create_board("Home")
+            work = service.create_board("Work")
+            parent = service.create_task(home["id"], "Renovate")
+            child = service.create_task(home["id"], "Paint", parent_id=parent["id"])
+            original_replace = Path.replace
+            replacements = 0
+
+            def fail_second_replace(path, destination):
+                nonlocal replacements
+                replacements += 1
+                if replacements == 2:
+                    raise OSError("disk write failed")
+                return original_replace(path, destination)
+
+            with patch.object(Path, "replace", fail_second_replace):
+                with self.assertRaisesRegex(OSError, "disk write failed"):
+                    service.move_task_tree(parent["id"], work["id"])
+
+            restarted = TaskBoards(directory)
+            self.assertEqual(restarted.get_task(parent["id"]), parent)
+            self.assertEqual(restarted.get_task(child["id"]), child)
+            self.assertEqual({task["id"] for task in restarted.list_tasks(home["id"])},
+                             {parent["id"], child["id"]})
+            self.assertEqual(restarted.list_tasks(work["id"]), [])
+
     def test_nested_tasks_keep_details_and_completion_rules(self):
         with tempfile.TemporaryDirectory() as directory:
             service = TaskBoards(directory)

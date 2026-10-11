@@ -9,6 +9,29 @@ from taskboards.web import make_handler
 
 
 class BrowserFlowTests(unittest.TestCase):
+    def test_owner_moves_task_tree_between_boards_in_browser(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            home = service.create_board("Home")
+            work = service.create_board("Work")
+            parent = service.create_task(home["id"], "Renovate")
+            child = service.create_task(home["id"], "Paint", parent_id=parent["id"])
+            grandchild = service.create_task(home["id"], "Prime", parent_id=child["id"])
+
+            form = self.request(service, "GET", f"/tasks/{parent['id']}")
+            self.assertIn('name="destination_board_id"', form)
+            self.assertIn(f'value="{work["id"]}"', form)
+            self.request(service, "POST", f"/tasks/{parent['id']}/move",
+                         {"destination_board_id": work["id"]})
+            self.assertEqual(self.last_status, 303)
+            destination = self.request(service, "GET", f"/boards/{work['id']}")
+            hierarchy = destination.split("Task hierarchy", 1)[1]
+            self.assertLess(hierarchy.index("Renovate"), hierarchy.index("Paint"))
+            self.assertLess(hierarchy.index("Paint"), hierarchy.index("Prime"))
+            self.assertNotIn("Renovate", self.request(service, "GET", f"/boards/{home['id']}"))
+            self.assertEqual(TaskBoards(directory).get_task(grandchild["id"])["board_id"],
+                             work["id"])
+
     def test_owner_creates_nested_subtasks_and_sees_hierarchy(self):
         with tempfile.TemporaryDirectory() as directory:
             service = TaskBoards(directory)
