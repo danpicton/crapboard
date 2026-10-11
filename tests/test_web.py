@@ -10,6 +10,31 @@ from taskboards.web import make_handler
 
 
 class BrowserFlowTests(unittest.TestCase):
+    def test_stale_status_change_shows_attempt_and_current_record_for_retry(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            task = service.create_task(board["id"], "Fix sink")
+            path = f"/tasks/{task['id']}"
+            page = self.request(service, "GET", path)
+            status_form = page.split(f'action="{path}/status"', 1)[1].split("</form>", 1)[0]
+            version = re.search(r'name="version" value="([^"]+)"', status_form).group(1)
+            service.update_task(task["id"], title="Repair sink")
+
+            conflict = self.request(service, "POST", path + "/status",
+                                    {"version": version, "status": "Doing"})
+            self.assertEqual(self.last_status, 409)
+            self.assertIn("Repair sink", conflict)
+            self.assertIn("Doing", conflict)
+            self.assertIn("To Do", conflict)
+            self.assertEqual(service.get_task(task["id"])["status"], "To Do")
+            current_version = service.record_version("tasks", task["id"])
+            self.assertIn(f'value="{current_version}"', conflict)
+            self.request(service, "POST", path + "/status",
+                         {"version": current_version, "status": "Doing"})
+            self.assertEqual(self.last_status, 303)
+            self.assertEqual(service.get_task(task["id"])["status"], "Doing")
+
     def test_stale_task_form_preserves_both_edits_and_can_retry(self):
         with tempfile.TemporaryDirectory() as directory:
             service = TaskBoards(directory)

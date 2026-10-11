@@ -17,6 +17,64 @@ _UNSET = object()
 class ConflictError(ValueError):
     """The Markdown record changed since an editor read it."""
 
+
+def _reachable(start_id, target_id, links):
+    pending = [start_id]
+    seen = set()
+    while pending:
+        current_id = pending.pop()
+        if current_id == target_id:
+            return True
+        if current_id not in seen:
+            seen.add(current_id)
+            pending.extend(links(current_id))
+    return False
+
+
+def _descendant_ids(task_id, tasks):
+    children = {}
+    for task in tasks:
+        children.setdefault(task["parent_id"], []).append(task["id"])
+    pending = list(children.get(task_id, []))
+    descendants = set()
+    while pending:
+        child_id = pending.pop()
+        if child_id not in descendants:
+            descendants.add(child_id)
+            pending.extend(children.get(child_id, []))
+    return descendants
+
+
+def _validate_references(boards, tasks, paths):
+    for task_id, task in tasks.items():
+        path = paths[task_id]
+        def invalid(reason):
+            raise ValueError(f"Invalid Markdown record: {path}: {reason}")
+
+        if task["board_id"] not in boards:
+            invalid("board_id references a missing board")
+        parent_id = task["parent_id"]
+        if parent_id is not None:
+            if parent_id not in tasks:
+                invalid("parent_id references a missing task")
+            if tasks[parent_id]["board_id"] != task["board_id"]:
+                invalid("a subtask parent must be on the same board")
+        if len(task["dependencies"]) != len(set(task["dependencies"])):
+            invalid("duplicate dependency")
+        if any(dependency_id not in tasks for dependency_id in task["dependencies"]):
+            invalid("dependency references a missing task")
+    for task_id, task in tasks.items():
+        path = paths[task_id]
+        parent_id = task["parent_id"]
+        if parent_id is not None and _reachable(parent_id, task_id,
+                                                lambda current: [tasks[current]["parent_id"]]
+                                                if tasks[current]["parent_id"] is not None else []):
+            raise ValueError(f"Invalid Markdown record: {path}: task parent cycle is not allowed")
+        for dependency_id in task["dependencies"]:
+            if _reachable(dependency_id, task_id,
+                          lambda current: tasks[current]["dependencies"]):
+                raise ValueError(f"Invalid Markdown record: {path}: dependency cycle is not allowed")
+
 # Keep score policy separate from stored priorities so ranking can be tuned later.
 RANKING_WEIGHTS = {"board_priority": 2, "overdue": 6, "today": 4, "near_due": 2}
 
@@ -100,6 +158,7 @@ class TaskBoards:
 
     def rebuild_index(self):
         records = []
+        boards, tasks, paths = {}, {}, {}
         previous_order = {}
         if self.index_path.exists():
             try:
@@ -112,9 +171,14 @@ class TaskBoards:
             for path in sorted((self.data_dir / kind).glob("*.md")):
                 record = _read_record(path)
                 _validate_record(kind, path, record)
+                if record["id"] in paths:
+                    raise ValueError(f"Invalid Markdown record: {path}: duplicate record ID")
+                paths[record["id"]] = path
+                (boards if kind == "boards" else tasks)[record["id"]] = record
                 order = previous_order.get(record["id"], len(previous_order) + path.stat().st_mtime_ns)
                 records.append((order, record["id"], kind, record.get("board_id"),
                                 json.dumps(record)))
+        _validate_references(boards, tasks, paths)
         records.sort(key=lambda row: row[0])
         temporary = self.index_path.with_name(f"index.{uuid.uuid4().hex}.tmp")
         try:
@@ -216,15 +280,17 @@ class TaskBoards:
         return boards if include_archived else [board for board in boards
                                                 if not board.get("archived", False)]
 
-    def archive_board(self, board_id):
+    def archive_board(self, board_id, *, expected_version=None):
         board = self.get_board(board_id)
+        self._check_version("boards", board_id, expected_version)
         if not board.get("archived", False):
             board["archived"] = True
             return self._save("boards", board)
         return board
 
-    def restore_board(self, board_id):
+    def restore_board(self, board_id, *, expected_version=None):
         board = self.get_board(board_id)
+        self._check_version("boards", board_id, expected_version)
         if board.get("archived", False):
             board["archived"] = False
             return self._save("boards", board)
@@ -283,52 +349,44 @@ class TaskBoards:
                 (self.get_task(dependency_id) for dependency_id in task["dependencies"])
                 if dependency["status"] != "Done"]
 
-    def add_dependency(self, task_id, dependency_id):
+    def add_dependency(self, task_id, dependency_id, *, expected_version=None):
         task = self.get_task(task_id)
+        self._check_version("tasks", task_id, expected_version)
         self.get_task(dependency_id)
         if task_id == dependency_id:
             raise ValueError("Dependency cycle is not allowed")
         if dependency_id in task["dependencies"]:
             return task
-        pending = [dependency_id]
-        seen = set()
-        while pending:
-            current_id = pending.pop()
-            if current_id == task_id:
-                raise ValueError("Dependency cycle is not allowed")
-            if current_id not in seen:
-                seen.add(current_id)
-                pending.extend(self.get_task(current_id)["dependencies"])
+        if _reachable(dependency_id, task_id,
+                      lambda current: self.get_task(current)["dependencies"]):
+            raise ValueError("Dependency cycle is not allowed")
         task["dependencies"].append(dependency_id)
         return self._save("tasks", task)
 
-    def remove_dependency(self, task_id, dependency_id):
+    def remove_dependency(self, task_id, dependency_id, *, expected_version=None):
         task = self.get_task(task_id)
+        self._check_version("tasks", task_id, expected_version)
         if dependency_id in task["dependencies"]:
             task["dependencies"].remove(dependency_id)
             return self._save("tasks", task)
         return task
 
-    def set_task_status(self, task_id, status):
+    def _validate_status_change(self, task, status, old_status):
         if status not in ("To Do", "Doing", "Done"):
             raise ValueError("Task status must be To Do, Doing, or Done")
-        task = self.get_task(task_id)
-        if status in ("Doing", "Done") and status != task["status"]:
-            if self.unmet_dependencies(task_id):
-                raise ValueError("Task has an unfinished dependency")
+        if status in ("Doing", "Done") and status != old_status and any(
+                self.get_task(item)["status"] != "Done" for item in task["dependencies"]):
+            raise ValueError("Task has an unfinished dependency")
         if status == "Done":
-            descendants = {task_id}
             tasks = self.list_tasks(task["board_id"], include_archived=True)
-            while True:
-                expanded = descendants | {
-                    other["id"] for other in tasks if other["parent_id"] in descendants
-                }
-                if expanded == descendants:
-                    break
-                descendants = expanded
-            if any(other["id"] != task_id and other["id"] in descendants
-                   and other["status"] != "Done" for other in tasks):
+            descendants = _descendant_ids(task["id"], tasks)
+            if any(other["id"] in descendants and other["status"] != "Done" for other in tasks):
                 raise ValueError("A parent cannot be Done with unfinished descendants")
+
+    def set_task_status(self, task_id, status, *, expected_version=None):
+        task = self.get_task(task_id)
+        self._check_version("tasks", task_id, expected_version)
+        self._validate_status_change(task, status, task["status"])
         task["status"] = status
         saved = self._save("tasks", task)
         if status != "Done":
@@ -374,35 +432,12 @@ class TaskBoards:
             if len(dependencies) != len(set(dependencies)):
                 raise ValueError("Duplicate dependency is not allowed")
             for dependency_id in dependencies:
-                pending = [dependency_id]
-                seen = set()
-                while pending:
-                    current_id = pending.pop()
-                    if current_id == task_id:
-                        raise ValueError("Dependency cycle is not allowed")
-                    if current_id not in seen:
-                        seen.add(current_id)
-                        pending.extend(self.get_task(current_id)["dependencies"])
+                if _reachable(dependency_id, task_id,
+                              lambda current: self.get_task(current)["dependencies"]):
+                    raise ValueError("Dependency cycle is not allowed")
             task["dependencies"] = dependencies
         if status is not _UNSET:
-            if status not in ("To Do", "Doing", "Done"):
-                raise ValueError("Task status must be To Do, Doing, or Done")
-            if status in ("Doing", "Done") and status != old_status:
-                if any(self.get_task(item)["status"] != "Done"
-                       for item in task["dependencies"]):
-                    raise ValueError("Task has an unfinished dependency")
-            if status == "Done":
-                descendants = {task_id}
-                tasks = self.list_tasks(task["board_id"], include_archived=True)
-                while True:
-                    expanded = descendants | {other["id"] for other in tasks
-                                              if other["parent_id"] in descendants}
-                    if expanded == descendants:
-                        break
-                    descendants = expanded
-                if any(other["id"] != task_id and other["id"] in descendants
-                       and other["status"] != "Done" for other in tasks):
-                    raise ValueError("A parent cannot be Done with unfinished descendants")
+            self._validate_status_change(task, status, old_status)
             task["status"] = status
         saved = self._save("tasks", task)
         if task["status"] != "Done" and (parent_id is not _UNSET or old_status == "Done"):
@@ -425,16 +460,9 @@ class TaskBoards:
         for task in tasks:
             if task["archived"] or task["status"] == "Done":
                 continue
-            descendants = {task["id"]}
-            while True:
-                expanded = descendants | {
-                    other["id"] for other in tasks if other["parent_id"] in descendants
-                }
-                if expanded == descendants:
-                    break
-                descendants = expanded
+            descendants = _descendant_ids(task["id"], tasks)
             unfinished_subtasks = [other for other in tasks
-                                   if other["id"] != task["id"] and other["id"] in descendants
+                                   if other["id"] in descendants
                                    and other["status"] != "Done"]
             review.append({"task": task,
                            "unfinished_dependencies": self.unmet_dependencies(task["id"]),
@@ -451,11 +479,10 @@ class TaskBoards:
         suggestions = []
         for board in boards:
             tasks = self.list_tasks(board["id"], include_archived=True)
-            unfinished_children = {task["parent_id"] for task in tasks
-                                   if task["parent_id"] is not None and task["status"] != "Done"}
             for task in tasks:
                 if (task["archived"] or task["status"] == "Done"
-                        or task["id"] in unfinished_children
+                        or any(other["status"] != "Done" for other in tasks
+                               if other["id"] in _descendant_ids(task["id"], tasks))
                         or self.unmet_dependencies(task["id"])):
                     continue
                 due = date.fromisoformat(task["due_date"]) if task["due_date"] else None
@@ -482,35 +509,31 @@ class TaskBoards:
         ))
         return suggestions
 
-    def archive_task(self, task_id):
+    def archive_task(self, task_id, *, expected_version=None):
         task = self.get_task(task_id)
+        self._check_version("tasks", task_id, expected_version)
         if not task["archived"]:
             task["archived"] = True
             return self._save("tasks", task)
         return task
 
-    def restore_task(self, task_id):
+    def restore_task(self, task_id, *, expected_version=None):
         task = self.get_task(task_id)
+        self._check_version("tasks", task_id, expected_version)
         if task["archived"]:
             task["archived"] = False
             return self._save("tasks", task)
         return task
 
-    def move_task_tree(self, task_id, destination_board_id):
+    def move_task_tree(self, task_id, destination_board_id, *, expected_version=None):
         root = self.get_task(task_id)
+        self._check_version("tasks", task_id, expected_version)
         self.get_board(destination_board_id)
         if root["board_id"] == destination_board_id:
             return root
 
         tasks = self.list_tasks(root["board_id"], include_archived=True)
-        descendants = {task_id}
-        while True:
-            expanded = descendants | {
-                task["id"] for task in tasks if task["parent_id"] in descendants
-            }
-            if expanded == descendants:
-                break
-            descendants = expanded
+        descendants = _descendant_ids(task_id, tasks) | {task_id}
         moved = []
         for task in tasks:
             if task["id"] in descendants:

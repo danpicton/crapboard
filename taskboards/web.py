@@ -37,6 +37,20 @@ def _board_edit_form(board_id, values, version):
     )
 
 
+def _version_field(version):
+    return f'<input type="hidden" name="version" value="{html.escape(version, quote=True)}">'
+
+
+def _retry_action_form(path, label, fields, version):
+    inputs = _version_field(version) + "".join(
+        f'<input type="hidden" name="{html.escape(key, quote=True)}" '
+        f'value="{html.escape(value, quote=True)}">'
+        for key, value in fields.items() if key != "version"
+    )
+    return (f'<form method="post" action="{html.escape(path, quote=True)}">'
+            f'{inputs}<button>{html.escape(label)}</button></form>')
+
+
 def _page(title, content):
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
@@ -188,11 +202,13 @@ def make_handler(service):
                                    f'{html.escape(parent["title"])}</a></p>')
                 prerequisites = [service.get_task(item) for item in task["dependencies"]]
                 unmet = service.unmet_dependencies(task_id)
+                version = service.record_version("tasks", task_id)
                 dependency_items = "".join(
                     f'<li><a href="/tasks/{quote(item["id"])}">'
                     f'{html.escape(item["title"])}</a> '
                     f'<small>{html.escape(item["status"])}</small>'
                     f'<form method="post" action="/tasks/{quote(task_id)}/dependencies/remove">'
+                    f'{_version_field(version)}'
                     f'<input type="hidden" name="dependency_id" value="{item["id"]}">'
                     '<button>Remove</button></form></li>' for item in prerequisites
                 )
@@ -215,6 +231,7 @@ def make_handler(service):
                     f'{html.escape(board["name"])}</a></p>'
                     f'<h1>{html.escape(task["title"])}</h1>'
                     f'<form method="post" action="/tasks/{quote(task_id)}/status">'
+                    f'{_version_field(version)}'
                     '<label>Status <select name="status" aria-label="Task status">'
                     + "".join(
                         f'<option value="{status}"'
@@ -222,13 +239,14 @@ def make_handler(service):
                         for status in ("To Do", "Doing", "Done")
                     )
                     + '</select></label><button>Change status</button></form>'
-                    + _task_edit_form(task_id, task, service.record_version("tasks", task_id))
+                    + _task_edit_form(task_id, task, version)
                 )
                 action = "restore" if task["archived"] else "archive"
                 label = "Restore task" if task["archived"] else "Archive task"
                 if task["archived"]:
                     content = '<p><strong>Archived task</strong></p>' + content
                 content += (f'<form method="post" action="/tasks/{quote(task_id)}/{action}">'
+                            f'{_version_field(version)}'
                             f'<button>{label}</button></form>')
                 content += '<h2>Subtasks</h2>' + _task_tree(tasks, task_id) + (
                     '<form method="post" action="/tasks">'
@@ -241,6 +259,7 @@ def make_handler(service):
                 if available:
                     content += (
                         f'<form method="post" action="/tasks/{quote(task_id)}/dependencies">'
+                        f'{_version_field(version)}'
                         '<label>Add prerequisite <select name="dependency_id">'
                         f'{dependency_options}</select></label><button>Add</button></form>'
                     )
@@ -253,6 +272,7 @@ def make_handler(service):
                     )
                     content += (
                         f'<form method="post" action="/tasks/{quote(task_id)}/move">'
+                        f'{_version_field(version)}'
                         '<label>Move task tree to board '
                         f'<select name="destination_board_id">{options}</select></label>'
                         '<button>Move task tree</button></form>'
@@ -272,6 +292,7 @@ def make_handler(service):
                         f'<h1>{html.escape(board["name"])}</h1>'
                         '<p>This board is archived.</p>'
                         f'<form method="post" action="/boards/{quote(board_id)}/restore">'
+                        f'{_version_field(service.record_version("boards", board_id))}'
                         '<button>Restore board</button></form>'
                     )
                     self._send(200, _page(board["name"], content))
@@ -298,6 +319,7 @@ def make_handler(service):
                     + _board_edit_form(board_id, board, service.record_version("boards", board_id))
                     +
                     f'<form method="post" action="/boards/{quote(board_id)}/archive">'
+                    f'{_version_field(service.record_version("boards", board_id))}'
                     '<button>Archive board</button></form>'
                     f'<div class="columns">{columns}</div>'
                     f'<section><h2>Task hierarchy</h2>{_task_tree(tasks)}</section>'
@@ -322,17 +344,18 @@ def make_handler(service):
                 return
             fields = parse_qs(self.rfile.read(length).decode("utf-8"), keep_blank_values=True)
             path = urlparse(self.path).path
+            version = fields.get("version", [None])[0]
             try:
                 if path == "/boards":
                     board = service.create_board(fields.get("name", [""])[0])
                     location = "/boards/" + quote(board["id"])
                 elif path.startswith("/boards/") and path.endswith("/archive"):
                     board_id = path.removeprefix("/boards/").removesuffix("/archive")
-                    service.archive_board(board_id)
+                    service.archive_board(board_id, expected_version=version)
                     location = "/boards/archived"
                 elif path.startswith("/boards/") and path.endswith("/restore"):
                     board_id = path.removeprefix("/boards/").removesuffix("/restore")
-                    service.restore_board(board_id)
+                    service.restore_board(board_id, expected_version=version)
                     location = "/boards/" + quote(board_id)
                 elif path.startswith("/boards/"):
                     board_id = path.removeprefix("/boards/")
@@ -342,7 +365,7 @@ def make_handler(service):
                         raise ValueError("Board priority must be an integer from 1 to 5") from error
                     service.update_board(
                         board_id, name=fields.get("name", [""])[0], priority=priority,
-                        expected_version=fields.get("version", [None])[0],
+                        expected_version=version,
                     )
                     location = "/boards/" + quote(board_id)
                 elif path == "/tasks":
@@ -353,27 +376,31 @@ def make_handler(service):
                     location = "/tasks/" + quote(task["id"]) if parent_id else "/boards/" + quote(board_id)
                 elif path.startswith("/tasks/") and path.endswith("/status"):
                     task_id = path.removeprefix("/tasks/").removesuffix("/status")
-                    service.set_task_status(task_id, fields.get("status", [""])[0])
+                    service.set_task_status(task_id, fields.get("status", [""])[0],
+                                            expected_version=version)
                     location = "/tasks/" + quote(task_id)
                 elif path.startswith("/tasks/") and path.endswith("/archive"):
                     task_id = path.removeprefix("/tasks/").removesuffix("/archive")
-                    service.archive_task(task_id)
+                    service.archive_task(task_id, expected_version=version)
                     location = "/tasks/" + quote(task_id)
                 elif path.startswith("/tasks/") and path.endswith("/restore"):
                     task_id = path.removeprefix("/tasks/").removesuffix("/restore")
-                    service.restore_task(task_id)
+                    service.restore_task(task_id, expected_version=version)
                     location = "/tasks/" + quote(task_id)
                 elif path.startswith("/tasks/") and path.endswith("/move"):
                     task_id = path.removeprefix("/tasks/").removesuffix("/move")
-                    service.move_task_tree(task_id, fields.get("destination_board_id", [""])[0])
+                    service.move_task_tree(task_id, fields.get("destination_board_id", [""])[0],
+                                           expected_version=version)
                     location = "/tasks/" + quote(task_id)
                 elif path.startswith("/tasks/") and path.endswith("/dependencies/remove"):
                     task_id = path.removeprefix("/tasks/").removesuffix("/dependencies/remove")
-                    service.remove_dependency(task_id, fields.get("dependency_id", [""])[0])
+                    service.remove_dependency(task_id, fields.get("dependency_id", [""])[0],
+                                              expected_version=version)
                     location = "/tasks/" + quote(task_id)
                 elif path.startswith("/tasks/") and path.endswith("/dependencies"):
                     task_id = path.removeprefix("/tasks/").removesuffix("/dependencies")
-                    service.add_dependency(task_id, fields.get("dependency_id", [""])[0])
+                    service.add_dependency(task_id, fields.get("dependency_id", [""])[0],
+                                           expected_version=version)
                     location = "/tasks/" + quote(task_id)
                 elif path.startswith("/tasks/"):
                     task_id = path.removeprefix("/tasks/")
@@ -387,7 +414,7 @@ def make_handler(service):
                         notes=fields.get("notes", [""])[0],
                         priority=priority,
                         due_date=fields.get("due_date", [""])[0] or None,
-                        expected_version=fields.get("version", [None])[0],
+                        expected_version=version,
                     )
                     location = "/tasks/" + quote(task_id)
                 else:
@@ -395,28 +422,46 @@ def make_handler(service):
                     return
             except ConflictError:
                 if path.startswith("/tasks/"):
-                    task_id = path.removeprefix("/tasks/")
+                    task_id = path.removeprefix("/tasks/").split("/", 1)[0]
                     current = service.get_task(task_id)
                     draft = {key: fields.get(key, [""])[0]
                              for key in ("title", "notes", "priority", "due_date")}
                     current_details = (
                         f'<h2>Current record</h2><p>Title: {html.escape(current["title"])}</p>'
+                        f'<p>Status: {html.escape(current["status"])}</p>'
+                        f'<p>Board: {html.escape(service.get_board(current["board_id"])["name"])}</p>'
+                        f'<p>Dependencies: {html.escape(", ".join(current["dependencies"]))}</p>'
+                        f'<p>Archived: {current["archived"]}</p>'
                         f'<p>Priority: {current["priority"]}</p>'
                         f'<p>Due date: {html.escape(current["due_date"] or "none")}</p>'
                         f'<h3>Notes</h3><pre>{html.escape(current["notes"])}</pre>'
                     )
-                    retry = _task_edit_form(task_id, draft,
-                                            service.record_version("tasks", task_id))
+                    current_version = service.record_version("tasks", task_id)
+                    if path == f"/tasks/{task_id}":
+                        retry = _task_edit_form(task_id, draft, current_version)
+                    else:
+                        attempted = {key: values[0] for key, values in fields.items()
+                                     if key != "version"}
+                        retry = (f'<p>Attempted change: {html.escape(str(attempted))}</p>'
+                                 + _retry_action_form(path, "Apply my change", attempted,
+                                                      current_version))
                 else:
-                    board_id = path.removeprefix("/boards/")
+                    board_id = path.removeprefix("/boards/").split("/", 1)[0]
                     current = service.get_board(board_id)
                     draft = {key: fields.get(key, [""])[0] for key in ("name", "priority")}
                     current_details = (
                         f'<h2>Current record</h2><p>Name: {html.escape(current["name"])}</p>'
                         f'<p>Priority: {current["priority"]}</p>'
                     )
-                    retry = _board_edit_form(board_id, draft,
-                                             service.record_version("boards", board_id))
+                    current_version = service.record_version("boards", board_id)
+                    if path == f"/boards/{board_id}":
+                        retry = _board_edit_form(board_id, draft, current_version)
+                    else:
+                        attempted = {key: values[0] for key, values in fields.items()
+                                     if key != "version"}
+                        retry = (f'<p>Attempted change: {html.escape(str(attempted))}</p>'
+                                 + _retry_action_form(path, "Apply my change", attempted,
+                                                      current_version))
                 content = ('<h1>Save conflict</h1><p>The record changed while you were editing. '
                            'Compare your unsaved values below with the current record. '
                            'Edit your values and save again to apply them.</p>'

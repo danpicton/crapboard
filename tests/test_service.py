@@ -8,6 +8,59 @@ from taskboards.service import ConflictError, TaskBoards
 
 
 class BoardAndTaskTests(unittest.TestCase):
+    def test_rebuild_rejects_broken_links_and_cycles_without_rewriting_markdown(self):
+        cases = (
+            ("missing board", lambda text, ids: text.replace(ids["home"], "missing"),
+             "board_id references a missing board", "child"),
+            ("missing parent", lambda text, ids: text.replace(ids["parent"], "missing"),
+             "parent_id references a missing task", "child"),
+            ("cross-board parent", lambda text, ids: text.replace(ids["parent"], ids["other"]),
+             "same board", "child"),
+            ("parent cycle", lambda text, ids: text.replace("parent_id: null",
+                                                           f'parent_id: "{ids["child"]}"'),
+             "parent cycle", "parent"),
+            ("missing dependency", lambda text, ids: text.replace(
+                f'dependencies: ["{ids["parent"]}"]', 'dependencies: ["missing"]'),
+             "dependency references a missing task", "child"),
+            ("dependency cycle", lambda text, ids: text.replace("dependencies: []",
+                     f'dependencies: ["{ids["child"]}"]'), "dependency cycle", "parent"),
+        )
+        for label, change, error, target in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
+                service = TaskBoards(directory)
+                home = service.create_board("Home")
+                work = service.create_board("Work")
+                parent = service.create_task(home["id"], "Parent")
+                child = service.create_task(home["id"], "Child", parent_id=parent["id"])
+                other = service.create_task(work["id"], "Other")
+                service.add_dependency(child["id"], parent["id"])
+                ids = {"home": home["id"], "parent": parent["id"],
+                       "child": child["id"], "other": other["id"]}
+                path = Path(directory) / "tasks" / f"{ids[target]}.md"
+                invalid = change(path.read_text(), ids).encode()
+                path.write_bytes(invalid)
+                with self.assertRaisesRegex(ValueError, error):
+                    service.rebuild_index()
+                with self.assertRaisesRegex(ValueError, error):
+                    service.list_boards()
+                self.assertEqual(path.read_bytes(), invalid)
+
+    def test_what_next_excludes_parent_with_unfinished_deep_descendant_after_file_edit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            parent = service.create_task(board["id"], "Parent")
+            child = service.create_task(board["id"], "Child", parent_id=parent["id"])
+            grandchild = service.create_task(board["id"], "Grandchild", parent_id=child["id"])
+            service.set_task_status(grandchild["id"], "Done")
+            service.set_task_status(child["id"], "Done")
+            path = Path(directory) / "tasks" / f"{grandchild['id']}.md"
+            path.write_text(path.read_text().replace('status: "Done"', 'status: "To Do"'))
+            suggestions = [item["task"]["id"] for item in service.what_next()]
+            self.assertNotIn(parent["id"], suggestions)
+            self.assertNotIn(child["id"], suggestions)
+            self.assertIn(grandchild["id"], suggestions)
+
     def test_stale_task_update_rejects_direct_markdown_edit(self):
         with tempfile.TemporaryDirectory() as directory:
             service = TaskBoards(directory)
