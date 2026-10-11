@@ -6,6 +6,43 @@ from taskboards.service import TaskBoards
 
 
 class BoardAndTaskTests(unittest.TestCase):
+    def test_task_details_persist_after_restart_and_due_date_can_be_cleared(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            task = service.create_task(board["id"], "Fix sink")
+            edited = service.update_task(
+                task["id"], title="Repair sink", notes="Call plumber\n**Urgent**",
+                priority=5, due_date="2026-10-31",
+            )
+            self.assertEqual(edited["title"], "Repair sink")
+            self.assertEqual(edited["notes"], "Call plumber\n**Urgent**")
+            self.assertEqual(edited["priority"], 5)
+            self.assertEqual(edited["due_date"], "2026-10-31")
+            restarted = TaskBoards(directory)
+            self.assertEqual(restarted.get_task(task["id"]), edited)
+            service.update_task(task["id"], due_date=None)
+            cleared = TaskBoards(directory).get_task(task["id"])
+            self.assertIsNone(cleared["due_date"])
+            self.assertEqual(cleared["notes"], "Call plumber\n**Urgent**")
+            self.assertEqual(cleared["priority"], 5)
+
+    def test_invalid_task_details_leave_saved_task_unchanged(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            task = service.create_task(board["id"], "Fix sink")
+            invalid = [
+                {"priority": 0}, {"priority": 6}, {"priority": "3"},
+                {"priority": True}, {"due_date": "2026-02-30"},
+                {"due_date": "31/10/2026"}, {"due_date": "20261031"},
+            ]
+            for fields in invalid:
+                with self.subTest(fields=fields):
+                    with self.assertRaises(ValueError):
+                        service.update_task(task["id"], title="Changed", **fields)
+                    self.assertEqual(TaskBoards(directory).get_task(task["id"]), task)
+
     def test_renaming_and_prioritizing_board_preserves_task_association_after_restart(self):
         with tempfile.TemporaryDirectory() as directory:
             service = TaskBoards(directory)

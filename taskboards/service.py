@@ -3,7 +3,12 @@
 import json
 import sqlite3
 import uuid
+from contextlib import closing
+from datetime import date
 from pathlib import Path
+
+
+_UNSET = object()
 
 
 def _record_text(record):
@@ -39,7 +44,7 @@ class TaskBoards:
         self.rebuild_index()
 
     def rebuild_index(self):
-        with sqlite3.connect(self.index_path) as database:
+        with closing(sqlite3.connect(self.index_path)) as database, database:
             database.execute("DROP TABLE IF EXISTS records")
             database.execute(
                 "CREATE TABLE records (id TEXT PRIMARY KEY, kind TEXT NOT NULL, "
@@ -63,7 +68,7 @@ class TaskBoards:
         temporary = path.with_suffix(".tmp")
         temporary.write_text(_record_text(record), encoding="utf-8")
         temporary.replace(path)
-        with sqlite3.connect(self.index_path) as database:
+        with closing(sqlite3.connect(self.index_path)) as database, database:
             database.execute(
                 "INSERT OR REPLACE INTO records VALUES (?, ?, ?, ?)",
                 (record["id"], kind, record.get("board_id"), json.dumps(record)),
@@ -71,7 +76,7 @@ class TaskBoards:
         return record
 
     def _get(self, kind, record_id):
-        with sqlite3.connect(self.index_path) as database:
+        with closing(sqlite3.connect(self.index_path)) as database, database:
             row = database.execute(
                 "SELECT payload FROM records WHERE id = ? AND kind = ?", (record_id, kind)
             ).fetchone()
@@ -86,7 +91,7 @@ class TaskBoards:
             query += " AND board_id = ?"
             arguments.append(board_id)
         query += " ORDER BY rowid"
-        with sqlite3.connect(self.index_path) as database:
+        with closing(sqlite3.connect(self.index_path)) as database, database:
             return [json.loads(row[0]) for row in database.execute(query, arguments)]
 
     def create_board(self, name):
@@ -138,6 +143,33 @@ class TaskBoards:
 
     def get_task(self, task_id):
         return self._get("tasks", task_id)
+
+    def update_task(self, task_id, *, title=None, notes=None, priority=None, due_date=_UNSET):
+        task = self.get_task(task_id)
+        if title is not None:
+            if not isinstance(title, str) or not title.strip():
+                raise ValueError("Task title is required")
+            task["title"] = title.strip()
+        if notes is not None:
+            if not isinstance(notes, str):
+                raise ValueError("Task notes must be Markdown text")
+            task["notes"] = notes
+        if priority is not None:
+            if type(priority) is not int or not 1 <= priority <= 5:
+                raise ValueError("Task priority must be an integer from 1 to 5")
+            task["priority"] = priority
+        if due_date is not _UNSET:
+            if due_date is not None:
+                if not isinstance(due_date, str) or len(due_date) != 10:
+                    raise ValueError("Task due date must be YYYY-MM-DD")
+                try:
+                    parsed = date.fromisoformat(due_date)
+                except ValueError as error:
+                    raise ValueError("Task due date must be a valid YYYY-MM-DD date") from error
+                if parsed.isoformat() != due_date:
+                    raise ValueError("Task due date must be YYYY-MM-DD")
+            task["due_date"] = due_date
+        return self._save("tasks", task)
 
     def list_tasks(self, board_id):
         self.get_board(board_id)

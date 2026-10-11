@@ -9,6 +9,49 @@ from taskboards.web import make_handler
 
 
 class BrowserFlowTests(unittest.TestCase):
+    def test_owner_edits_task_details_and_clears_due_date_in_browser(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            board = service.create_board("Home")
+            task = service.create_task(board["id"], "Fix sink")
+            path = f"/tasks/{task['id']}"
+            board_page = self.request(service, "GET", f"/boards/{board['id']}")
+            self.assertIn(path, board_page)
+            form = self.request(service, "GET", path)
+            self.assertIn('name="notes"', form)
+            self.assertIn('name="due_date"', form)
+
+            self.request(service, "POST", path, {
+                "title": "Repair sink", "notes": "Call plumber\n**Urgent**",
+                "priority": "5", "due_date": "2026-10-31",
+            })
+            self.assertEqual(self.last_status, 303)
+            self.assertIn("Repair sink", self.request(service, "GET", path))
+            self.assertEqual(TaskBoards(directory).get_task(task["id"])["due_date"], "2026-10-31")
+
+            self.request(service, "POST", path, {
+                "title": "Repair sink", "notes": "Call plumber\n**Urgent**",
+                "priority": "5", "due_date": "",
+            })
+            self.assertEqual(self.last_status, 303)
+            cleared = TaskBoards(directory).get_task(task["id"])
+            self.assertIsNone(cleared["due_date"])
+            self.assertEqual(cleared["notes"], "Call plumber\n**Urgent**")
+
+            error = self.request(service, "POST", path, {
+                "title": "Wrong", "notes": "Wrong", "priority": "9", "due_date": "",
+            })
+            self.assertEqual(self.last_status, 400)
+            self.assertIn("priority", error)
+            self.assertEqual(TaskBoards(directory).get_task(task["id"]), cleared)
+
+            error = self.request(service, "POST", path, {
+                "title": "Wrong", "notes": "Wrong", "priority": "2", "due_date": "2026-02-30",
+            })
+            self.assertEqual(self.last_status, 400)
+            self.assertIn("due date", error)
+            self.assertEqual(TaskBoards(directory).get_task(task["id"]), cleared)
+
     def request(self, service, method, path, fields=None):
         handler = object.__new__(make_handler(service))
         body = urlencode(fields or {}).encode()

@@ -14,8 +14,10 @@ def _page(title, content):
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
 <title>{html.escape(title)} · Task boards</title>
 <style>body{{font:1rem system-ui,sans-serif;max-width:52rem;margin:2rem auto;padding:0 1rem;color:#243041}}
-a{{color:#174a85}}form{{display:flex;gap:.5rem;margin:1rem 0}}input,button{{font:inherit;padding:.5rem}}
+a{{color:#174a85}}form{{display:flex;gap:.5rem;margin:1rem 0}}
+input,textarea,button{{font:inherit;padding:.5rem}}
 input{{flex:1}}button{{background:#174a85;color:white;border:0;border-radius:.3rem;cursor:pointer}}
+textarea{{min-height:8rem}}.task-form{{flex-direction:column}}
 li{{padding:.4rem 0}}.card{{border:1px solid #d7dce3;border-radius:.5rem;padding:1rem;margin:1rem 0}}
 </style></head><body><header><a href="/">Task boards</a></header>{content}</body></html>"""
 
@@ -50,6 +52,31 @@ def make_handler(service):
                 )
                 self._send(200, _page("Boards", content))
                 return
+            if path.startswith("/tasks/"):
+                task_id = path.removeprefix("/tasks/")
+                try:
+                    task = service.get_task(task_id)
+                    board = service.get_board(task["board_id"])
+                except KeyError:
+                    self._send(404, _page("Not found", "<h1>Task not found</h1>"))
+                    return
+                due_date = task["due_date"] or ""
+                content = (
+                    f'<p><a href="/boards/{quote(board["id"])}">'
+                    f'{html.escape(board["name"])}</a></p>'
+                    f'<h1>{html.escape(task["title"])}</h1>'
+                    f'<form class="task-form" method="post" action="/tasks/{quote(task_id)}">'
+                    f'<label>Title <input name="title" required '
+                    f'value="{html.escape(task["title"], quote=True)}"></label>'
+                    f'<label>Notes <textarea name="notes">{html.escape(task["notes"])}</textarea></label>'
+                    f'<label>Priority <input name="priority" type="number" min="1" max="5" '
+                    f'required value="{task["priority"]}"></label>'
+                    f'<label>Due date <input name="due_date" type="date" '
+                    f'value="{html.escape(due_date, quote=True)}"></label>'
+                    '<button>Save task</button></form>'
+                )
+                self._send(200, _page(task["title"], content))
+                return
             if path.startswith("/boards/"):
                 board_id = path.removeprefix("/boards/")
                 try:
@@ -59,7 +86,8 @@ def make_handler(service):
                     self._send(404, _page("Not found", "<h1>Board not found</h1>"))
                     return
                 items = "".join(
-                    f'<li>{html.escape(task["title"])} '
+                    f'<li><a href="/tasks/{quote(task["id"])}">'
+                    f'{html.escape(task["title"])}</a> '
                     f'<small>({html.escape(task["status"])})</small></li>'
                     for task in tasks
                 )
@@ -87,7 +115,7 @@ def make_handler(service):
             if length > 8192:
                 self._send(413, _page("Too large", "<h1>Request too large</h1>"))
                 return
-            fields = parse_qs(self.rfile.read(length).decode("utf-8"))
+            fields = parse_qs(self.rfile.read(length).decode("utf-8"), keep_blank_values=True)
             path = urlparse(self.path).path
             try:
                 if path == "/boards":
@@ -107,6 +135,20 @@ def make_handler(service):
                     board_id = fields.get("board_id", [""])[0]
                     service.create_task(board_id, fields.get("title", [""])[0])
                     location = "/boards/" + quote(board_id)
+                elif path.startswith("/tasks/"):
+                    task_id = path.removeprefix("/tasks/")
+                    try:
+                        priority = int(fields.get("priority", [""])[0])
+                    except ValueError as error:
+                        raise ValueError("Task priority must be an integer from 1 to 5") from error
+                    service.update_task(
+                        task_id,
+                        title=fields.get("title", [""])[0],
+                        notes=fields.get("notes", [""])[0],
+                        priority=priority,
+                        due_date=fields.get("due_date", [""])[0] or None,
+                    )
+                    location = "/tasks/" + quote(task_id)
                 else:
                     self._send(404, _page("Not found", "<h1>Not found</h1>"))
                     return
