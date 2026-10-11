@@ -109,6 +109,35 @@ def make_handler(service):
                 self._send(200, _page("Archived boards", "<h1>Archived boards</h1><ul>"
                                       + items + "</ul>"))
                 return
+            if path.startswith("/boards/") and path.endswith("/review"):
+                board_id = path.removeprefix("/boards/").removesuffix("/review")
+                try:
+                    board = service.get_board(board_id)
+                    review = service.board_review(board_id)
+                except KeyError:
+                    self._send(404, _page("Not found", "<h1>Board not found</h1>"))
+                    return
+                items = ""
+                for entry in review:
+                    task = entry["task"]
+                    explanations = ""
+                    for label, key in (("Unfinished dependencies", "unfinished_dependencies"),
+                                       ("Unfinished subtasks", "unfinished_subtasks")):
+                        if entry[key]:
+                            links = ", ".join(
+                                f'<a href="/tasks/{quote(item["id"])}">'
+                                f'{html.escape(item["title"])}</a>' for item in entry[key]
+                            )
+                            explanations += f'<p>{label}: {links}</p>'
+                    items += (f'<li><a href="/tasks/{quote(task["id"])}">'
+                              f'{html.escape(task["title"])}</a> '
+                              f'<small>{html.escape(task["status"])}</small>'
+                              f'{explanations}</li>')
+                content = (f'<h1>Unfinished work · {html.escape(board["name"])}</h1>'
+                           f'<p><a href="/boards/{quote(board_id)}">Back to board</a></p>'
+                           f'<ul>{items}</ul>')
+                self._send(200, _page("Unfinished work", content))
+                return
             if path.startswith("/tasks/"):
                 task_id = path.removeprefix("/tasks/")
                 try:
@@ -239,6 +268,8 @@ def make_handler(service):
                     f'<p>Priority: {board["priority"]}</p>'
                     f'<p><a href="/what-next?board_id={quote(board_id)}">'
                     'What next on this board</a></p>'
+                    f'<p><a href="/boards/{quote(board_id)}/review">'
+                    'Review unfinished work</a></p>'
                     f'<form method="post" action="/boards/{quote(board_id)}">'
                     f'<input name="name" aria-label="Board name" required '
                     f'value="{html.escape(board["name"], quote=True)}">'

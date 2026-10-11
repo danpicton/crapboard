@@ -8,6 +8,34 @@ from taskboards.service import TaskBoards
 
 
 class BoardAndTaskTests(unittest.TestCase):
+    def test_board_review_includes_blocked_work_and_explains_its_blockers(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            home = service.create_board("Home")
+            work = service.create_board("Work")
+            parent = service.create_task(home["id"], "Renovate")
+            child = service.create_task(home["id"], "Paint", parent_id=parent["id"])
+            prerequisite = service.create_task(work["id"], "Order paint")
+            service.add_dependency(child["id"], prerequisite["id"])
+            ready = service.create_task(home["id"], "Call plumber")
+            done = service.create_task(home["id"], "Paid bill")
+            service.set_task_status(done["id"], "Done")
+            archived = service.create_task(home["id"], "Old plan")
+            service.archive_task(archived["id"])
+
+            review = {item["task"]["title"]: item for item in service.board_review(home["id"])}
+            self.assertEqual(set(review), {"Renovate", "Paint", "Call plumber"})
+            self.assertEqual([item["title"] for item in review["Renovate"]["unfinished_subtasks"]],
+                             ["Paint"])
+            self.assertEqual([item["title"] for item in review["Paint"]["unfinished_dependencies"]],
+                             ["Order paint"])
+            self.assertEqual(review["Call plumber"]["unfinished_subtasks"], [])
+            self.assertEqual(review["Call plumber"]["unfinished_dependencies"], [])
+            self.assertEqual([item["task"]["title"] for item in service.what_next(home["id"])],
+                             ["Call plumber"])
+            service.archive_board(home["id"])
+            self.assertEqual(service.board_review(home["id"]), [])
+
     def test_what_next_ranks_actionable_tasks_with_explained_scores(self):
         with tempfile.TemporaryDirectory() as directory:
             service = TaskBoards(directory)

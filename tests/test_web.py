@@ -9,6 +9,32 @@ from taskboards.web import make_handler
 
 
 class BrowserFlowTests(unittest.TestCase):
+    def test_owner_reviews_all_unfinished_board_work_with_blocker_explanations(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = TaskBoards(directory)
+            home = service.create_board("Home")
+            work = service.create_board("Work")
+            parent = service.create_task(home["id"], "Renovate")
+            child = service.create_task(home["id"], "Paint", parent_id=parent["id"])
+            prerequisite = service.create_task(work["id"], "Order paint")
+            service.add_dependency(child["id"], prerequisite["id"])
+            done = service.create_task(home["id"], "Paid bill")
+            service.set_task_status(done["id"], "Done")
+            review_path = f'/boards/{home["id"]}/review'
+
+            board_page = self.request(service, "GET", f'/boards/{home["id"]}')
+            self.assertIn(f'href="{review_path}"', board_page)
+            review = self.request(service, "GET", review_path)
+            self.assertEqual(self.last_status, 200)
+            self.assertIn("Renovate", review)
+            self.assertIn("Paint", review)
+            self.assertIn("Order paint", review)
+            self.assertIn("Unfinished subtasks", review)
+            self.assertIn("Unfinished dependencies", review)
+            self.assertNotIn("Paid bill", review)
+            service.archive_board(home["id"])
+            self.assertNotIn("Renovate", self.request(service, "GET", review_path))
+
     def test_owner_opens_ranked_what_next_across_and_within_boards(self):
         with tempfile.TemporaryDirectory() as directory:
             service = TaskBoards(directory)

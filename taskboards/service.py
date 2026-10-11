@@ -286,6 +286,31 @@ class TaskBoards:
             return []
         return tasks if include_archived else [task for task in tasks if not task["archived"]]
 
+    def board_review(self, board_id):
+        """List active unfinished work on a board, including its remaining blockers."""
+        tasks = self.list_tasks(board_id, include_archived=True)
+        if self.get_board(board_id).get("archived", False):
+            return []
+        review = []
+        for task in tasks:
+            if task["archived"] or task["status"] == "Done":
+                continue
+            descendants = {task["id"]}
+            while True:
+                expanded = descendants | {
+                    other["id"] for other in tasks if other["parent_id"] in descendants
+                }
+                if expanded == descendants:
+                    break
+                descendants = expanded
+            unfinished_subtasks = [other for other in tasks
+                                   if other["id"] != task["id"] and other["id"] in descendants
+                                   and other["status"] != "Done"]
+            review.append({"task": task,
+                           "unfinished_dependencies": self.unmet_dependencies(task["id"]),
+                           "unfinished_subtasks": unfinished_subtasks})
+        return review
+
     def what_next(self, board_id=None, *, today=None):
         """Rank actionable tasks; ties use due date, title, then stable task ID."""
         today = today if today is not None else date.today()
