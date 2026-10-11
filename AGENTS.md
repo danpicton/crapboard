@@ -8,11 +8,12 @@ The local Python service lives in `taskboards/`. `taskboards/web.py` is the brow
 
 The entry point is `taskboards/web.py`; application operations live in `taskboards/service.py`, and tests live in `tests/`. Run these commands from the repository root:
 
-- `python3 -m taskboards.web --data-dir /path/to/data` starts the local browser service at `http://127.0.0.1:8000`. Set `TASKBOARDS_DATA_DIR` instead of passing the flag if preferred. The data directory should be outside the source checkout.
-- `python3 -m taskboards.mcp --data-dir /path/to/data` starts the stdio MCP server. See `README.md` for Codex configuration.
-- `python3 -m unittest discover -s tests -v` runs the service integration, browser, and MCP adapter checks.
-- `python3 tools/style.py format` formats Python whitespace and final newlines.
-- `python3 tools/style.py lint` checks formatting, Python syntax, and 110-character lines.
+- `uv sync` creates the project environment from `uv.lock`.
+- `uv run python -m taskboards.web --data-dir /path/to/data` starts the local browser service at `http://127.0.0.1:8000`. Set `TASKBOARDS_DATA_DIR` instead of passing the flag if preferred. The data directory should be outside the source checkout.
+- `uv run python -m taskboards.mcp --data-dir /path/to/data` starts the stdio MCP server. See `README.md` for Codex configuration.
+- `uv run python -m unittest discover -s tests -v` runs the service integration, browser, and MCP adapter checks.
+- `uv run python tools/style.py format` formats Python whitespace and final newlines.
+- `uv run python tools/style.py lint` checks formatting, Python syntax, and 110-character lines.
 
 ## Coding Style & Naming Conventions
 

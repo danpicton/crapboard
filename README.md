@@ -1,18 +1,26 @@
 # Personal task boards
 
-The local web service starts with `python3 -m taskboards.web --data-dir /path/to/data`.
-Keep the data directory outside this source checkout. Python 3.11 or later is required.
+Use [uv](https://docs.astral.sh/uv/) from the repository root:
+
+```bash
+uv sync
+mkdir -p ~/taskboards-data
+uv run python -m taskboards.web --data-dir ~/taskboards-data
+```
+
+Open `http://127.0.0.1:8000`. Keep the data directory outside this source checkout.
+Python 3.11 or later is required. The project has no third-party runtime dependencies.
 
 ## MCP in Codex
 
-Run the stdio MCP server with `python3 -m taskboards.mcp --data-dir /path/to/data`.
+Run the stdio MCP server with `uv run python -m taskboards.mcp --data-dir /path/to/data`.
 It uses the same Markdown records and application service as the web interface; the web server
 does not need to be running. Add this entry to `~/.codex/config.toml`, replacing both paths:
 
 ```toml
 [mcp_servers.taskboards]
-command = "python3"
-args = ["-m", "taskboards.mcp", "--data-dir", "/path/to/data"]
+command = "uv"
+args = ["run", "python", "-m", "taskboards.mcp", "--data-dir", "/path/to/data"]
 cwd = "/absolute/path/to/crapboard"
 ```
 
@@ -51,5 +59,5 @@ The response lists each proposed record and returns a `preview_id`. Review it, t
 create a new preview before retrying. Supported actions are `update_board`, `update_task`,
 `archive_board`, `restore_board`, `archive_task`, and `restore_task`.
 
-Run `python3 -m unittest discover -s tests -v` for the service, browser, and MCP checks.
-Run `python3 tools/style.py format` and `python3 tools/style.py lint` for formatting and linting.
+Run `uv run python -m unittest discover -s tests -v` for the service, browser, and MCP checks.
+Run `uv run python tools/style.py format` and `uv run python tools/style.py lint` for formatting and linting.
