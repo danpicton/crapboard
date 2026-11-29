@@ -4,6 +4,10 @@
 
 The local Python service lives in `crapboard/`. `crapboard/web.py` is the browser entry point, `crapboard/mcp.py` is the MCP entry point, and `crapboard/service.py` owns board and task operations. Tests live in `tests/`; formatting tools live in `tools/`. Keep personal Markdown data in a separate directory outside the checkout.
 
+## Public repository and images
+
+Keep personal board data, machine-specific configuration, and credentials out of Git and container build contexts. Use synthetic data in tests and examples.
+
 ## Build, Test, and Development Commands
 
 The entry point is `crapboard/web.py`; application operations live in `crapboard/service.py`, and tests live in `tests/`. Run these commands from the repository root:
