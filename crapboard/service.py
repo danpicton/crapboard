@@ -4,9 +4,11 @@ import json
 import hashlib
 import base64
 import sqlite3
+import threading
 import tempfile
 import uuid
 from contextlib import closing
+from functools import wraps
 from datetime import date
 from pathlib import Path
 
@@ -146,13 +148,16 @@ def _validate_record(kind, path, record):
             invalid(f"due_date must be a valid YYYY-MM-DD date ({error})")
 
 
-class TaskBoards:
-    """Single-user application service; callers use stable IDs."""
+class Crapboard:
+    """Shared board and task service; callers use stable IDs."""
 
     def __init__(self, data_dir):
         self.data_dir = Path(data_dir).expanduser().resolve()
         (self.data_dir / "boards").mkdir(parents=True, exist_ok=True)
         (self.data_dir / "tasks").mkdir(parents=True, exist_ok=True)
+        self._thread_lock = threading.RLock()
+        self._lock_depth = 0
+        self._lock_path = self.data_dir / ".service-lock.sqlite3"
         self.index_path = self.data_dir / "index.sqlite3"
         self.rebuild_index()
 
@@ -588,7 +593,7 @@ class TaskBoards:
                 path = staging / relative
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(content)
-            candidate = TaskBoards(staging)
+            candidate = Crapboard(staging)
             for operation in operations:
                 if not isinstance(operation, dict):
                     raise ValueError("Each operation must be an object")
@@ -701,3 +706,36 @@ def _read_record_from_bytes(content):
         path = Path(directory) / "record.md"
         path.write_bytes(content)
         return _read_record(path)
+
+
+def _coordinated(method):
+    """Serialize service calls across threads and processes sharing one data directory."""
+    @wraps(method)
+    def wrapped(self, *args, **kwargs):
+        with self._thread_lock:
+            outer = self._lock_depth == 0
+            if outer:
+                database = sqlite3.connect(self._lock_path, timeout=30)
+                try:
+                    database.execute("BEGIN IMMEDIATE")
+                except Exception:
+                    database.close()
+                    raise
+            self._lock_depth += 1
+            try:
+                return method(self, *args, **kwargs)
+            finally:
+                self._lock_depth -= 1
+                if outer:
+                    database.rollback()
+                    database.close()
+    return wrapped
+
+
+for _method_name in (
+        "rebuild_index", "record_version", "create_board", "get_board", "update_board",
+        "list_boards", "archive_board", "restore_board", "create_task", "get_task",
+        "unmet_dependencies", "add_dependency", "remove_dependency", "set_task_status",
+        "update_task", "list_tasks", "board_review", "what_next", "archive_task",
+        "restore_task", "move_task_tree", "preview_changes", "commit_preview"):
+    setattr(Crapboard, _method_name, _coordinated(getattr(Crapboard, _method_name)))

@@ -1,26 +1,73 @@
-# Personal task boards
+# crapboard
 
 Use [uv](https://docs.astral.sh/uv/) from the repository root:
 
 ```bash
 uv sync
-mkdir -p ~/taskboards-data
-uv run python -m taskboards.web --data-dir ~/taskboards-data
+mkdir -p ~/crapboard-data
+uv run python -m crapboard.web --data-dir ~/crapboard-data
 ```
 
 Open `http://127.0.0.1:8000`. Keep the data directory outside this source checkout.
 Python 3.11 or later is required. The project has no third-party runtime dependencies.
+You can set `CRAPBOARD_DATA_DIR` instead of passing `--data-dir` for either entry point.
+Existing data can stay in its current directory; use that path for both the web and MCP services.
+
+Choose another port with `--port`:
+
+```bash
+uv run python -m crapboard.web --data-dir ~/crapboard-data --port 8001
+```
+
+Open `http://127.0.0.1:8001`. You can also set `CRAPBOARD_PORT=8001` in the environment;
+`--port` takes precedence. The default is `8000`. Use `--port 0` to select a free port and
+read the actual URL from the startup message. Ports must be integers between `0` and `65535`.
+
+## Private network browser access
+
+To use the browser through a home network and private meshnet, provide one shared passphrase
+in a readable file outside the source checkout and configure both HTTPS addresses:
+
+```bash
+uv run python -m crapboard.web --data-dir /path/to/data --host 0.0.0.0 \
+  --auth-secret-file /path/to/crapboard-passphrase \
+  --allowed-origin https://home.example.com \
+  --allowed-origin https://mesh.example.com
+```
+
+Replace the example addresses with the exact browser addresses, including a port if one is
+present in the URL. The HTTPS entry point must preserve the browser's `Host` header when
+forwarding requests. TLS and network routing are configured separately; browsers should use
+only the HTTPS addresses. A listener on a non-loopback address refuses to start without an
+auth secret file. The existing unauthenticated `127.0.0.1` mode remains available for local
+development. If an HTTPS gateway forwards to a loopback-bound app, configure the auth secret
+and allowed origins there too; a loopback bind does not by itself make proxied access private.
+
+`CRAPBOARD_AUTH_SECRET_FILE` can supply the secret-file path and
+`CRAPBOARD_ALLOWED_ORIGINS` can supply a comma-separated list of origins instead of flags.
+The file must contain a passphrase of at least 12 characters; a final newline is ignored.
+A mounted secret file works without any deployment-specific app configuration.
+
+Each hostname needs its own sign-in, even on the same device. A browser session lasts 30 days
+from sign-in, survives ordinary restarts, and can be ended with **Sign out**. To revoke all
+sessions, replace the passphrase file with a new passphrase and restart the app. Session
+state is stored in `browser-auth.sqlite3` inside the data directory; board and task Markdown
+files remain authoritative, and `index.sqlite3` remains rebuildable.
+
+The MCP server remains a local stdio process using the same data directory. It does not use
+browser authentication. Simultaneous browser and MCP operations coordinate through a lock
+file in the data directory, so both processes can safely use the same records.
 
 ## MCP in Codex
 
-Run the stdio MCP server with `uv run python -m taskboards.mcp --data-dir /path/to/data`.
+Run the stdio MCP server with `uv run python -m crapboard.mcp --data-dir /path/to/data`.
 It uses the same Markdown records and application service as the web interface; the web server
 does not need to be running. Add this entry to `~/.codex/config.toml`, replacing both paths:
 
 ```toml
-[mcp_servers.taskboards]
+[mcp_servers.crapboard]
 command = "uv"
-args = ["run", "python", "-m", "taskboards.mcp", "--data-dir", "/path/to/data"]
+args = ["run", "python", "-m", "crapboard.mcp", "--data-dir", "/path/to/data"]
 cwd = "/absolute/path/to/crapboard"
 ```
 

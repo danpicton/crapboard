@@ -6,7 +6,7 @@ from pathlib import Path
 
 
 def sources():
-    for folder in ("taskboards", "tests", "tools"):
+    for folder in ("crapboard", "tests", "tools"):
         yield from sorted(Path(folder).rglob("*.py"))
 
 

@@ -5,7 +5,7 @@ import json
 import os
 import sys
 
-from .service import ConflictError, TaskBoards
+from .service import ConflictError, Crapboard
 
 
 def _tool(name, description, properties=None, required=()):
@@ -181,7 +181,7 @@ def serve(service, input_stream=sys.stdin, output_stream=sys.stdout):
                 supported = ("2024-11-05", "2025-03-26", "2025-06-18")
                 version = requested if requested in supported else "2025-06-18"
                 result = {"protocolVersion": version, "capabilities": {"tools": {}},
-                          "serverInfo": {"name": "taskboards", "version": "0.1.0"}}
+                          "serverInfo": {"name": "crapboard", "version": "0.1.0"}}
             elif not initialized:
                 raise ValueError("Initialize the MCP connection first")
             elif method == "tools/list":
@@ -205,12 +205,12 @@ def serve(service, input_stream=sys.stdin, output_stream=sys.stdout):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Run the local task boards MCP stdio server")
-    parser.add_argument("--data-dir", default=os.environ.get("TASKBOARDS_DATA_DIR"))
+    parser = argparse.ArgumentParser(description="Run the local crapboard MCP stdio server")
+    parser.add_argument("--data-dir", default=os.environ.get("CRAPBOARD_DATA_DIR"))
     args = parser.parse_args()
     if not args.data_dir:
-        parser.error("Set --data-dir or TASKBOARDS_DATA_DIR")
-    serve(lambda: TaskBoards(args.data_dir))
+        parser.error("Set --data-dir or CRAPBOARD_DATA_DIR")
+    serve(lambda: Crapboard(args.data_dir))
 
 
 if __name__ == "__main__":

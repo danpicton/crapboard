@@ -1,4 +1,5 @@
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -6,13 +7,28 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from taskboards.service import TaskBoards
+from crapboard.service import Crapboard
 
 
 class MCPReadContractTests(unittest.TestCase):
+    def test_stdio_server_uses_environment_data_directory(self):
+        with tempfile.TemporaryDirectory() as directory:
+            Crapboard(directory).create_board("Home")
+            messages = [{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}},
+                        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+                        {"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+                         "params": {"name": "list_boards", "arguments": {}}}]
+            request = "".join(json.dumps(message) + "\n" for message in messages)
+            process = subprocess.run([sys.executable, "-m", "crapboard.mcp"],
+                                     env={**os.environ, "CRAPBOARD_DATA_DIR": directory},
+                                     input=request, text=True, capture_output=True, timeout=10)
+            self.assertEqual(process.returncode, 0, process.stderr)
+            result = json.loads(process.stdout.splitlines()[-1])
+            self.assertEqual(result["result"]["structuredContent"]["items"][0]["name"], "Home")
+
     def test_bulk_preview_requires_confirmation_and_rejects_stale_commit(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             first = service.create_task(board["id"], "First")
             second = service.create_task(board["id"], "Second")
@@ -31,35 +47,35 @@ class MCPReadContractTests(unittest.TestCase):
             proposal = preview["structuredContent"]
             self.assertEqual({item["after"]["id"] for item in proposal["changes"]},
                              {first["id"], second["id"]})
-            self.assertFalse(TaskBoards(directory).get_task(first["id"])["archived"])
-            self.assertEqual(TaskBoards(directory).get_task(second["id"])["title"], "Second")
+            self.assertFalse(Crapboard(directory).get_task(first["id"])["archived"])
+            self.assertEqual(Crapboard(directory).get_task(second["id"])["title"], "Second")
             refused = call("commit_preview", {"preview_id": proposal["preview_id"],
                                                "confirm": False})
             self.assertTrue(refused["isError"])
-            self.assertFalse(TaskBoards(directory).get_task(first["id"])["archived"])
+            self.assertFalse(Crapboard(directory).get_task(first["id"])["archived"])
             applied = call("commit_preview", {"preview_id": proposal["preview_id"],
                                                "confirm": True})
             self.assertFalse(applied["isError"])
-            self.assertTrue(TaskBoards(directory).get_task(first["id"])["archived"])
-            self.assertEqual(TaskBoards(directory).get_task(second["id"])["title"], "Changed")
+            self.assertTrue(Crapboard(directory).get_task(first["id"])["archived"])
+            self.assertEqual(Crapboard(directory).get_task(second["id"])["title"], "Changed")
 
             stale = call("preview_changes", {"operations": [
                 {"action": "archive_board", "board_id": board["id"]}]})
             self.assertFalse(stale["isError"])
             self.assertEqual({effect["id"] for effect in
                               stale["structuredContent"]["effects"]}, {second["id"]})
-            TaskBoards(directory).update_board(board["id"], name="Updated")
+            Crapboard(directory).update_board(board["id"], name="Updated")
             rejected = call("commit_preview", {"preview_id": stale["structuredContent"]["preview_id"],
                                                 "confirm": True})
             self.assertTrue(rejected["isError"])
-            self.assertFalse(TaskBoards(directory).get_board(board["id"])["archived"])
+            self.assertFalse(Crapboard(directory).get_board(board["id"])["archived"])
             missing = call("commit_preview", {"preview_id": "0" * 32, "confirm": True})
             self.assertTrue(missing["isError"])
-            self.assertEqual(TaskBoards(directory).get_board(board["id"])["name"], "Updated")
+            self.assertEqual(Crapboard(directory).get_board(board["id"])["name"], "Updated")
 
     def test_failed_bulk_write_restores_every_markdown_record(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             first = service.create_task(board["id"], "First")
             second = service.create_task(board["id"], "Second")
@@ -86,8 +102,8 @@ class MCPReadContractTests(unittest.TestCase):
             after = {path.name: path.read_bytes()
                      for path in (Path(directory) / "tasks").glob("*.md")}
             self.assertEqual(after, before)
-            self.assertFalse(TaskBoards(directory).get_task(first["id"])["archived"])
-            self.assertFalse(TaskBoards(directory).get_task(second["id"])["archived"])
+            self.assertFalse(Crapboard(directory).get_task(first["id"])["archived"])
+            self.assertFalse(Crapboard(directory).get_task(second["id"])["archived"])
 
     def test_mutations_create_update_and_reject_invalid_or_stale_changes(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -100,11 +116,11 @@ class MCPReadContractTests(unittest.TestCase):
             created = exchange([("create_board", {"name": "Home"})])[2]["result"]
             self.assertFalse(created["isError"])
             board = created["structuredContent"]
-            self.assertEqual(TaskBoards(directory).get_board(board["id"])["name"], "Home")
+            self.assertEqual(Crapboard(directory).get_board(board["id"])["name"], "Home")
             self.assertEqual(len(board["version"]), 64)
             calls = exchange([("create_task", {"board_id": board["id"], "title": "Plan"})])
             task = calls[2]["result"]["structuredContent"]
-            self.assertEqual(TaskBoards(directory).get_task(task["id"])["title"], "Plan")
+            self.assertEqual(Crapboard(directory).get_task(task["id"])["title"], "Plan")
             read = exchange([("get_task", {"task_id": task["id"]}),
                              ("get_board", {"board_id": board["id"]})])
             self.assertEqual(read[2]["result"]["structuredContent"]["version"], task["version"])
@@ -113,7 +129,7 @@ class MCPReadContractTests(unittest.TestCase):
                                                        "expected_version": board["version"],
                                                        "name": "House", "priority": 5})])[2]["result"]
             self.assertFalse(board_update["isError"])
-            self.assertEqual(TaskBoards(directory).get_board(board["id"])["priority"], 5)
+            self.assertEqual(Crapboard(directory).get_board(board["id"])["priority"], 5)
             updated = exchange([("update_task", {"task_id": task["id"],
                                                   "expected_version": task["version"],
                                                   "priority": 5, "due_date": "2026-10-12",
@@ -131,11 +147,11 @@ class MCPReadContractTests(unittest.TestCase):
             self.assertEqual(errors[2]["result"]["structuredContent"]["id"], task["id"])
             self.assertEqual(errors[2]["result"]["structuredContent"]["current_version"],
                              updated["structuredContent"]["version"])
-            self.assertEqual(TaskBoards(directory).get_task(task["id"])["title"], "Plan")
+            self.assertEqual(Crapboard(directory).get_task(task["id"])["title"], "Plan")
 
     def test_mutations_use_shared_dependency_and_completion_rules(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             parent = service.create_task(board["id"], "Project")
             child = service.create_task(board["id"], "Step", parent_id=parent["id"])
@@ -169,7 +185,7 @@ class MCPReadContractTests(unittest.TestCase):
 
     def test_stdio_reads_share_service_records_rules_and_validation(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             home = service.create_board("Home")
             work = service.create_board("Work")
             parent = service.create_task(home["id"], "Renovate")
@@ -201,6 +217,7 @@ class MCPReadContractTests(unittest.TestCase):
             # A second process tests the actual MCP wire contract. Direct-edit checks follow below.
             results = self.exchange(directory, messages)
             self.assertEqual(results[1]["result"]["protocolVersion"], "2025-06-18")
+            self.assertEqual(results[1]["result"]["serverInfo"]["name"], "crapboard")
             names = {tool["name"] for tool in results[2]["result"]["tools"]}
             self.assertTrue({name for name, _ in calls} <= names)
             values = {name: results[number]["result"]["structuredContent"]
@@ -246,7 +263,7 @@ class MCPReadContractTests(unittest.TestCase):
     def exchange(self, directory, messages):
         request = "".join(json.dumps({"jsonrpc": "2.0", **message}) + "\n"
                           for message in messages)
-        process = subprocess.run([sys.executable, "-m", "taskboards.mcp", "--data-dir", directory],
+        process = subprocess.run([sys.executable, "-m", "crapboard.mcp", "--data-dir", directory],
                                  input=request, text=True, capture_output=True, timeout=10)
         self.assertEqual(process.returncode, 0, process.stderr)
         self.assertEqual(process.stderr, "")

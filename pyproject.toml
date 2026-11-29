@@ -1,13 +1,13 @@
 [project]
-name = "taskboards"
+name = "crapboard"
 version = "0.1.0"
-description = "Local personal task boards backed by Markdown"
+description = "crapboard: local personal boards and tasks backed by Markdown"
 requires-python = ">=3.11"
 dependencies = []
 
 [tool.uv]
 package = false
 
-[tool.taskboards.style]
+[tool.crapboard.style]
 line-length = 110
 indent = "four spaces"

@@ -1,12 +1,16 @@
 """Small local browser interface for board and task capture."""
 
 import argparse
+import hmac
 import html
+import ipaddress
 import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, quote, urlparse
 
-from .service import ConflictError, TaskBoards
+from .auth import BrowserAuth, COOKIE_NAME
+from .service import ConflictError, Crapboard
 
 
 def _task_edit_form(task_id, values, version):
@@ -54,17 +58,19 @@ def _retry_action_form(path, label, fields, version):
 def _page(title, content):
     return f"""<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>{html.escape(title)} · Task boards</title>
+<title>{html.escape(title)} · crapboard</title>
 <style>body{{font:1rem system-ui,sans-serif;max-width:52rem;margin:2rem auto;padding:0 1rem;color:#243041}}
-a{{color:#174a85}}form{{display:flex;gap:.5rem;margin:1rem 0}}
+a{{color:#174a85}}form{{display:flex;flex-wrap:wrap;gap:.5rem;margin:1rem 0}}
+header form{{display:inline-flex;margin:0}}
 input,textarea,button{{font:inherit;padding:.5rem}}
-input{{flex:1}}button{{background:#174a85;color:white;border:0;border-radius:.3rem;cursor:pointer}}
+input{{flex:1;min-width:0}}
+button{{background:#174a85;color:white;border:0;border-radius:.3rem;cursor:pointer}}
 textarea{{min-height:8rem}}.task-form{{flex-direction:column}}
 li{{padding:.4rem 0}}.card{{border:1px solid #d7dce3;border-radius:.5rem;padding:1rem;margin:1rem 0}}
 .columns{{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:1rem}}
 .column{{border:1px solid #d7dce3;border-radius:.5rem;padding:0 1rem}}
 @media(max-width:40rem){{.columns{{grid-template-columns:1fr}}}}
-</style></head><body><header><a href="/">Task boards</a> · <a href="/what-next">What next</a>
+</style></head><body><header><a href="/">crapboard</a> · <a href="/what-next">What next</a>
 </header>{content}</body></html>"""
 
 
@@ -81,19 +87,73 @@ def _task_tree(tasks, parent_id=None):
     ) + "</ul>"
 
 
-def make_handler(service):
+def make_handler(service, auth=None):
     class Handler(BaseHTTPRequestHandler):
-        def _send(self, status, body, location=None):
+        def _send(self, status, body, location=None, cookie=None):
+            if auth is not None:
+                session = getattr(self, "_session", None)
+                if session:
+                    logout = ('<form method="post" action="/sign-out">'
+                              '<button>Sign out</button></form>')
+                    body = body.replace("</header>", logout + "</header>")
+                    csrf = ('<input type="hidden" name="_csrf" value="'
+                            + html.escape(session["csrf"], quote=True) + '">')
+                    body = body.replace("</form>", csrf + "</form>")
             encoded = body.encode("utf-8")
             self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(encoded)))
+            if auth is not None:
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Referrer-Policy", "same-origin")
+                self.send_header("Content-Security-Policy", "default-src 'none'; "
+                                 "style-src 'unsafe-inline'; form-action 'self'; "
+                                 "base-uri 'none'; frame-ancestors 'none'")
             if location:
                 self.send_header("Location", location)
+            if cookie:
+                self.send_header("Set-Cookie", cookie)
             self.end_headers()
             self.wfile.write(encoded)
 
+        def _browser_context(self):
+            self._session = None
+            if auth is None:
+                return True
+            self._origin = auth.origin_for_host(self.headers.get("Host", ""))
+            if self._origin is None:
+                self._send(421, _page("Unknown host", "<h1>Unknown host</h1>"))
+                return False
+            cookie = SimpleCookie()
+            try:
+                cookie.load(self.headers.get("Cookie", ""))
+            except Exception:
+                return True
+            token = cookie[COOKIE_NAME].value if COOKIE_NAME in cookie else None
+            self._session = auth.session(token, self._origin)
+            return True
+
+        def _sign_in_page(self, message="", status=200):
+            content = ('<h1>Sign in</h1>' + message
+                       + '<form method="post" action="/sign-in">'
+                       '<label>Passphrase <input name="passphrase" type="password" '
+                       'autocomplete="current-password" required></label>'
+                       '<button>Sign in</button></form>')
+            self._send(status, _page("Sign in", content))
+
         def do_GET(self):
+            if not self._browser_context():
+                return
+            if auth is not None and self._session and urlparse(self.path).path == "/sign-in":
+                self._send(303, "", "/")
+                return
+            if auth is not None and not self._session:
+                if urlparse(self.path).path == "/sign-in":
+                    self._sign_in_page()
+                else:
+                    self._send(303, "", "/sign-in")
+                return
             try:
                 self._do_GET()
             except ValueError as error:
@@ -338,12 +398,48 @@ def make_handler(service):
             self._send(404, _page("Not found", "<h1>Not found</h1>"))
 
         def do_POST(self):
-            length = int(self.headers.get("Content-Length", "0"))
-            if length > 8192:
+            if not self._browser_context():
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                length = -1
+            if not 0 <= length <= 8192:
                 self._send(413, _page("Too large", "<h1>Request too large</h1>"))
                 return
             fields = parse_qs(self.rfile.read(length).decode("utf-8"), keep_blank_values=True)
             path = urlparse(self.path).path
+            if auth is not None:
+                if path == "/sign-in":
+                    if not auth.source_matches(self.headers, self._origin):
+                        self._send(403, _page("Forbidden", "<h1>Invalid request origin</h1>"))
+                        return
+                    token, retry = auth.sign_in(fields.get("passphrase", [""])[0], self._origin)
+                    if retry:
+                        self._sign_in_page("<p>Try again shortly.</p>", status=429)
+                    elif token is None:
+                        self._sign_in_page("<p>Incorrect passphrase.</p>", status=401)
+                    else:
+                        cookie = (f"{COOKIE_NAME}={token}; Path=/; Secure; HttpOnly; "
+                                  f"SameSite=Lax; Max-Age={30 * 24 * 60 * 60}")
+                        self._send(303, "", "/", cookie)
+                    return
+                if not self._session:
+                    self._send(303, "", "/sign-in")
+                    return
+                if ((self.headers.get("Origin") or self.headers.get("Referer"))
+                        and not auth.source_matches(self.headers, self._origin)):
+                    self._send(403, _page("Forbidden", "<h1>Invalid request origin</h1>"))
+                    return
+                if not hmac.compare_digest(fields.get("_csrf", [""])[0], self._session["csrf"]):
+                    self._send(403, _page("Forbidden", "<h1>Invalid form token</h1>"))
+                    return
+                if path == "/sign-out":
+                    auth.sign_out(self._session["token"])
+                    self._session = None
+                    self._send(303, "", "/sign-in",
+                               f"{COOKIE_NAME}=; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=0")
+                    return
             version = fields.get("version", [None])[0]
             try:
                 if path == "/boards":
@@ -482,17 +578,51 @@ def make_handler(service):
     return Handler
 
 
+def _port(value):
+    try:
+        port = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("Port must be an integer between 0 and 65535") from None
+    if not 0 <= port <= 65535:
+        raise argparse.ArgumentTypeError("Port must be between 0 and 65535")
+    return port
+
+
 def main():
-    parser = argparse.ArgumentParser(description="Run the local task boards service")
-    parser.add_argument("--data-dir", default=os.environ.get("TASKBOARDS_DATA_DIR"))
+    parser = argparse.ArgumentParser(description="Run the local crapboard web service")
+    parser.add_argument("--data-dir", default=os.environ.get("CRAPBOARD_DATA_DIR"))
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=8000)
+    parser.add_argument("--auth-secret-file", default=os.environ.get("CRAPBOARD_AUTH_SECRET_FILE"))
+    parser.add_argument("--allowed-origin", action="append",
+                        default=[origin for origin in
+                                 (part.strip() for part in
+                                  os.environ.get("CRAPBOARD_ALLOWED_ORIGINS", "").split(","))
+                                 if origin])
+    parser.add_argument("--port", type=_port, default=os.environ.get("CRAPBOARD_PORT", "8000"),
+                        help="Listen port (default: CRAPBOARD_PORT or 8000; 0 selects a free port)")
     args = parser.parse_args()
     if not args.data_dir:
-        parser.error("Set --data-dir or TASKBOARDS_DATA_DIR")
-    service = TaskBoards(args.data_dir)
-    server = ThreadingHTTPServer((args.host, args.port), make_handler(service))
-    print(f"Task boards running at http://{args.host}:{server.server_port}", flush=True)
+        parser.error("Set --data-dir or CRAPBOARD_DATA_DIR")
+    try:
+        loopback = args.host == "localhost" or ipaddress.ip_address(args.host).is_loopback
+    except ValueError:
+        loopback = False
+    if not loopback and not args.auth_secret_file:
+        parser.error("A network listener requires --auth-secret-file")
+    if args.auth_secret_file and not args.allowed_origin:
+        parser.error("Authentication requires --allowed-origin")
+    service = Crapboard(args.data_dir)
+    try:
+        auth = (BrowserAuth(service.data_dir, args.auth_secret_file, args.allowed_origin)
+                if args.auth_secret_file else None)
+    except (OSError, ValueError) as error:
+        parser.error(str(error))
+    server = ThreadingHTTPServer((args.host, args.port), make_handler(service, auth))
+    if auth is None:
+        print(f"crapboard running at http://{args.host}:{server.server_port}", flush=True)
+    else:
+        print(f"crapboard listening on {args.host}:{server.server_port}; "
+              f"browser origins: {', '.join(sorted(auth.origins))}", flush=True)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -1,4 +1,4 @@
-# Personal Task Management
+# crapboard glossary
 
 The terms used to organize personal work across boards.
 

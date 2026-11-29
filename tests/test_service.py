@@ -4,7 +4,7 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
-from taskboards.service import ConflictError, TaskBoards
+from crapboard.service import ConflictError, Crapboard
 
 
 class BoardAndTaskTests(unittest.TestCase):
@@ -27,7 +27,7 @@ class BoardAndTaskTests(unittest.TestCase):
         )
         for label, change, error, target in cases:
             with self.subTest(label=label), tempfile.TemporaryDirectory() as directory:
-                service = TaskBoards(directory)
+                service = Crapboard(directory)
                 home = service.create_board("Home")
                 work = service.create_board("Work")
                 parent = service.create_task(home["id"], "Parent")
@@ -47,7 +47,7 @@ class BoardAndTaskTests(unittest.TestCase):
 
     def test_what_next_excludes_parent_with_unfinished_deep_descendant_after_file_edit(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             parent = service.create_task(board["id"], "Parent")
             child = service.create_task(board["id"], "Child", parent_id=parent["id"])
@@ -63,7 +63,7 @@ class BoardAndTaskTests(unittest.TestCase):
 
     def test_stale_task_update_rejects_direct_markdown_edit(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             task = service.create_task(board["id"], "Fix sink")
             version = service.record_version("tasks", task["id"])
@@ -77,7 +77,7 @@ class BoardAndTaskTests(unittest.TestCase):
 
     def test_direct_markdown_edits_refresh_public_operations_and_rebuild(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             task = service.create_task(board["id"], "Repair sink")
             board_path = Path(directory) / "boards" / f"{board['id']}.md"
@@ -100,7 +100,7 @@ class BoardAndTaskTests(unittest.TestCase):
 
     def test_invalid_direct_edit_is_preserved_and_not_served_from_stale_index(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             task = service.create_task(board["id"], "Repair sink")
             path = Path(directory) / "tasks" / f"{task['id']}.md"
@@ -114,7 +114,7 @@ class BoardAndTaskTests(unittest.TestCase):
 
     def test_board_review_includes_blocked_work_and_explains_its_blockers(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             home = service.create_board("Home")
             work = service.create_board("Work")
             parent = service.create_task(home["id"], "Renovate")
@@ -142,7 +142,7 @@ class BoardAndTaskTests(unittest.TestCase):
 
     def test_what_next_ranks_actionable_tasks_with_explained_scores(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             home = service.create_board("Home")
             work = service.create_board("Work")
             service.update_board(home["id"], priority=4)
@@ -172,7 +172,7 @@ class BoardAndTaskTests(unittest.TestCase):
 
     def test_what_next_excludes_blocked_done_nested_and_archived_work(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             home = service.create_board("Home")
             work = service.create_board("Work")
             parent = service.create_task(home["id"], "Parent")
@@ -197,7 +197,7 @@ class BoardAndTaskTests(unittest.TestCase):
 
     def test_archived_board_hides_tasks_and_restores_records_after_restart(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             parent = service.create_task(board["id"], "Renovate")
             child = service.create_task(board["id"], "Paint", parent_id=parent["id"])
@@ -215,7 +215,7 @@ class BoardAndTaskTests(unittest.TestCase):
             for task in original_tasks:
                 self.assertTrue((Path(directory) / "tasks" / f"{task['id']}.md").exists())
 
-            restarted = TaskBoards(directory)
+            restarted = Crapboard(directory)
             self.assertEqual(restarted.list_boards(), [])
             restored = restarted.restore_board(board["id"])
             self.assertEqual(restored["id"], board["id"])
@@ -225,7 +225,7 @@ class BoardAndTaskTests(unittest.TestCase):
 
     def test_archived_task_leaves_active_list_and_restores_with_record_after_restart(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             task = service.create_task(board["id"], "Repair sink")
             service.update_task(task["id"], notes="Call plumber", priority=5,
@@ -237,7 +237,7 @@ class BoardAndTaskTests(unittest.TestCase):
             self.assertTrue(archived["archived"])
             self.assertEqual(service.list_tasks(board["id"]), [])
             self.assertTrue((Path(directory) / "tasks" / f"{task['id']}.md").exists())
-            restarted = TaskBoards(directory)
+            restarted = Crapboard(directory)
             self.assertEqual(restarted.get_task(task["id"])["id"], original["id"])
             restored = restarted.restore_task(task["id"])
             self.assertEqual(restored, original)
@@ -245,13 +245,13 @@ class BoardAndTaskTests(unittest.TestCase):
 
     def test_archived_prerequisite_keeps_dependency_link_and_completion_semantics(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             prerequisite = service.create_task(board["id"], "Repair sink")
             dependent = service.create_task(board["id"], "Host dinner")
             service.add_dependency(dependent["id"], prerequisite["id"])
             service.archive_task(prerequisite["id"])
-            restarted = TaskBoards(directory)
+            restarted = Crapboard(directory)
             self.assertEqual(restarted.get_task(dependent["id"])["dependencies"],
                              [prerequisite["id"]])
             self.assertEqual(restarted.unmet_dependencies(dependent["id"])[0]["id"],
@@ -259,17 +259,17 @@ class BoardAndTaskTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "unfinished dependency"):
                 restarted.set_task_status(dependent["id"], "Doing")
             restarted.set_task_status(prerequisite["id"], "Done")
-            self.assertEqual(TaskBoards(directory).unmet_dependencies(dependent["id"]), [])
-            self.assertEqual(TaskBoards(directory).get_task(dependent["id"])["dependencies"],
+            self.assertEqual(Crapboard(directory).unmet_dependencies(dependent["id"]), [])
+            self.assertEqual(Crapboard(directory).get_task(dependent["id"])["dependencies"],
                              [prerequisite["id"]])
-            restored = TaskBoards(directory).restore_task(prerequisite["id"])
+            restored = Crapboard(directory).restore_task(prerequisite["id"])
             self.assertEqual(restored["status"], "Done")
             self.assertIn(prerequisite["id"],
-                          [task["id"] for task in TaskBoards(directory).list_tasks(board["id"])])
+                          [task["id"] for task in Crapboard(directory).list_tasks(board["id"])])
 
     def test_cross_board_dependencies_block_new_progress_and_show_unmet_work(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             home = service.create_board("Home")
             work = service.create_board("Work")
             prerequisite = service.create_task(home["id"], "Repair sink")
@@ -282,7 +282,7 @@ class BoardAndTaskTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "unfinished dependency"):
                     service.set_task_status(dependent["id"], status)
             service.update_task(dependent["id"], notes="Prepare menu")
-            self.assertEqual(TaskBoards(directory).get_task(dependent["id"])["notes"],
+            self.assertEqual(Crapboard(directory).get_task(dependent["id"])["notes"],
                              "Prepare menu")
             service.set_task_status(prerequisite["id"], "Done")
             self.assertEqual(service.unmet_dependencies(dependent["id"]), [])
@@ -297,7 +297,7 @@ class BoardAndTaskTests(unittest.TestCase):
 
     def test_dependency_cycles_are_rejected_without_changing_records(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             first = service.create_task(board["id"], "First")
             second = service.create_task(board["id"], "Second")
@@ -309,15 +309,15 @@ class BoardAndTaskTests(unittest.TestCase):
                                            (first["id"], first["id"])):
                 with self.assertRaisesRegex(ValueError, "cycle"):
                     service.add_dependency(task_id, dependency_id)
-            restarted = TaskBoards(directory)
+            restarted = Crapboard(directory)
             self.assertEqual(restarted.get_task(third["id"])["dependencies"], [])
             self.assertEqual(restarted.get_task(first["id"])["dependencies"], [second["id"]])
             service.remove_dependency(first["id"], second["id"])
-            self.assertEqual(TaskBoards(directory).get_task(first["id"])["dependencies"], [])
+            self.assertEqual(Crapboard(directory).get_task(first["id"])["dependencies"], [])
 
     def test_moving_nested_task_tree_preserves_ids_and_parents_after_restart(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             home = service.create_board("Home")
             work = service.create_board("Work")
             ancestor = service.create_task(home["id"], "House")
@@ -328,7 +328,7 @@ class BoardAndTaskTests(unittest.TestCase):
 
             service.move_task_tree(root["id"], work["id"])
 
-            restarted = TaskBoards(directory)
+            restarted = Crapboard(directory)
             moved = {task["id"]: task for task in restarted.list_tasks(work["id"])}
             self.assertEqual(set(moved), {root["id"], child["id"], grandchild["id"]})
             self.assertIsNone(moved[root["id"]]["parent_id"])
@@ -339,19 +339,19 @@ class BoardAndTaskTests(unittest.TestCase):
 
     def test_invalid_tree_move_keeps_original_tree(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             home = service.create_board("Home")
             parent = service.create_task(home["id"], "Renovate")
             child = service.create_task(home["id"], "Paint", parent_id=parent["id"])
             with self.assertRaises(KeyError):
                 service.move_task_tree(parent["id"], "missing")
-            restarted = TaskBoards(directory)
+            restarted = Crapboard(directory)
             self.assertEqual(restarted.get_task(parent["id"]), parent)
             self.assertEqual(restarted.get_task(child["id"]), child)
 
     def test_failed_tree_move_restores_all_records(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             home = service.create_board("Home")
             work = service.create_board("Work")
             parent = service.create_task(home["id"], "Renovate")
@@ -370,7 +370,7 @@ class BoardAndTaskTests(unittest.TestCase):
                 with self.assertRaisesRegex(OSError, "disk write failed"):
                     service.move_task_tree(parent["id"], work["id"])
 
-            restarted = TaskBoards(directory)
+            restarted = Crapboard(directory)
             self.assertEqual(restarted.get_task(parent["id"]), parent)
             self.assertEqual(restarted.get_task(child["id"]), child)
             self.assertEqual({task["id"] for task in restarted.list_tasks(home["id"])},
@@ -379,7 +379,7 @@ class BoardAndTaskTests(unittest.TestCase):
 
     def test_nested_tasks_keep_details_and_completion_rules(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             parent = service.create_task(board["id"], "Renovate")
             child = service.create_task(board["id"], "Paint", parent_id=parent["id"])
@@ -387,7 +387,7 @@ class BoardAndTaskTests(unittest.TestCase):
             service.update_task(grandchild["id"], notes="Two coats", priority=5,
                                 due_date="2026-10-31")
             self.assertEqual(service.get_task(grandchild["id"])["parent_id"], child["id"])
-            self.assertEqual(TaskBoards(directory).get_task(grandchild["id"])["notes"], "Two coats")
+            self.assertEqual(Crapboard(directory).get_task(grandchild["id"])["notes"], "Two coats")
             self.assertEqual(service.get_task(grandchild["id"])["priority"], 5)
             self.assertEqual(service.get_task(grandchild["id"])["due_date"], "2026-10-31")
             with self.assertRaisesRegex(ValueError, "unfinished"):
@@ -403,7 +403,7 @@ class BoardAndTaskTests(unittest.TestCase):
 
     def test_subtasks_reject_cross_board_parents_and_cycles(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             home = service.create_board("Home")
             work = service.create_board("Work")
             parent = service.create_task(home["id"], "Renovate")
@@ -418,17 +418,17 @@ class BoardAndTaskTests(unittest.TestCase):
 
     def test_creating_unfinished_subtask_reopens_done_parent(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             parent = service.create_task(board["id"], "Renovate")
             service.set_task_status(parent["id"], "Done")
             child = service.create_task(board["id"], "Paint", parent_id=parent["id"])
             self.assertEqual(child["status"], "To Do")
-            self.assertEqual(TaskBoards(directory).get_task(parent["id"])["status"], "To Do")
+            self.assertEqual(Crapboard(directory).get_task(parent["id"])["status"], "To Do")
 
     def test_task_status_persists_and_invalid_status_preserves_record(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             task = service.create_task(board["id"], "Fix sink")
             self.assertEqual(task["status"], "To Do")
@@ -436,18 +436,18 @@ class BoardAndTaskTests(unittest.TestCase):
             for status in ("Doing", "Done", "To Do"):
                 changed = service.set_task_status(task["id"], status)
                 self.assertEqual(changed["status"], status)
-                self.assertEqual(TaskBoards(directory).get_task(task["id"])["status"], status)
+                self.assertEqual(Crapboard(directory).get_task(task["id"])["status"], status)
 
             saved = service.get_task(task["id"])
             for status in ("Blocked", "todo", "", None):
                 with self.subTest(status=status):
                     with self.assertRaisesRegex(ValueError, "status"):
                         service.set_task_status(task["id"], status)
-                    self.assertEqual(TaskBoards(directory).get_task(task["id"]), saved)
+                    self.assertEqual(Crapboard(directory).get_task(task["id"]), saved)
 
     def test_task_details_persist_after_restart_and_due_date_can_be_cleared(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             task = service.create_task(board["id"], "Fix sink")
             edited = service.update_task(
@@ -458,17 +458,17 @@ class BoardAndTaskTests(unittest.TestCase):
             self.assertEqual(edited["notes"], "Call plumber\n**Urgent**")
             self.assertEqual(edited["priority"], 5)
             self.assertEqual(edited["due_date"], "2026-10-31")
-            restarted = TaskBoards(directory)
+            restarted = Crapboard(directory)
             self.assertEqual(restarted.get_task(task["id"]), edited)
             service.update_task(task["id"], due_date=None)
-            cleared = TaskBoards(directory).get_task(task["id"])
+            cleared = Crapboard(directory).get_task(task["id"])
             self.assertIsNone(cleared["due_date"])
             self.assertEqual(cleared["notes"], "Call plumber\n**Urgent**")
             self.assertEqual(cleared["priority"], 5)
 
     def test_invalid_task_details_leave_saved_task_unchanged(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             task = service.create_task(board["id"], "Fix sink")
             invalid = [
@@ -480,11 +480,11 @@ class BoardAndTaskTests(unittest.TestCase):
                 with self.subTest(fields=fields):
                     with self.assertRaises(ValueError):
                         service.update_task(task["id"], title="Changed", **fields)
-                    self.assertEqual(TaskBoards(directory).get_task(task["id"]), task)
+                    self.assertEqual(Crapboard(directory).get_task(task["id"]), task)
 
     def test_renaming_and_prioritizing_board_preserves_task_association_after_restart(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             task = service.create_task(board["id"], "Fix sink")
 
@@ -493,14 +493,14 @@ class BoardAndTaskTests(unittest.TestCase):
             self.assertEqual(updated["id"], board["id"])
             self.assertEqual(updated["name"], "House")
             self.assertEqual(updated["priority"], 5)
-            restarted = TaskBoards(directory)
+            restarted = Crapboard(directory)
             self.assertEqual(restarted.get_board(board["id"])["name"], "House")
             self.assertEqual(restarted.get_board(board["id"])["priority"], 5)
             self.assertEqual(restarted.list_tasks(board["id"])[0]["id"], task["id"])
 
     def test_invalid_priority_rejects_entire_board_edit(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             for priority in (0, 6, "3", 2.5, True):
                 with self.subTest(priority=priority):
@@ -511,7 +511,7 @@ class BoardAndTaskTests(unittest.TestCase):
 
     def test_board_accepts_every_priority_from_one_to_five(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             for priority in range(1, 6):
                 with self.subTest(priority=priority):
@@ -521,7 +521,7 @@ class BoardAndTaskTests(unittest.TestCase):
     def test_board_and_task_survive_restart_and_index_rebuild(self):
         with tempfile.TemporaryDirectory() as directory:
             data = Path(directory)
-            service = TaskBoards(data)
+            service = Crapboard(data)
             board = service.create_board("Home")
             task = service.create_task(board["id"], "Fix sink")
 
@@ -531,7 +531,7 @@ class BoardAndTaskTests(unittest.TestCase):
             self.assertEqual(task["board_id"], board["id"])
 
             (data / "index.sqlite3").unlink()
-            restarted = TaskBoards(data)
+            restarted = Crapboard(data)
             self.assertEqual(restarted.list_boards()[0]["id"], board["id"])
             self.assertEqual(restarted.get_task(task["id"])["title"], "Fix sink")
             self.assertTrue((data / "boards" / f"{board['id']}.md").exists())
@@ -539,7 +539,7 @@ class BoardAndTaskTests(unittest.TestCase):
 
     def test_task_requires_an_existing_board(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(Path(directory))
+            service = Crapboard(Path(directory))
             with self.assertRaises(KeyError):
                 service.create_task("missing", "Fix sink")
 

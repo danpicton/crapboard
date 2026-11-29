@@ -1,18 +1,72 @@
 import tempfile
 import unittest
 import re
+import os
 from io import BytesIO
 from pathlib import Path
+from unittest.mock import patch
 from urllib.parse import urlencode
 
-from taskboards.service import TaskBoards
-from taskboards.web import make_handler
+from crapboard.service import Crapboard
+from crapboard.web import main, make_handler
+
+
+class ServerStartupTests(unittest.TestCase):
+    def start_server(self, arguments=(), environment=None):
+        with patch.dict(os.environ, environment or {}, clear=True), \
+                patch("sys.argv", ["crapboard.web", "--data-dir", "/unused", *arguments]), \
+                patch("crapboard.web.Crapboard"), \
+                patch("crapboard.web.ThreadingHTTPServer") as server, \
+                patch("builtins.print"):
+            main()
+            server.return_value.serve_forever.assert_called_once_with()
+            server.return_value.server_close.assert_called_once_with()
+            return server.call_args.args[0]
+
+    def test_default_port_is_8000(self):
+        self.assertEqual(self.start_server(), ("127.0.0.1", 8000))
+
+    def test_environment_configures_port(self):
+        self.assertEqual(self.start_server(environment={"CRAPBOARD_PORT": "8001"}),
+                         ("127.0.0.1", 8001))
+
+    def test_environment_configures_data_directory(self):
+        with patch.dict(os.environ, {"CRAPBOARD_DATA_DIR": "/existing-data"}, clear=True), \
+                patch("sys.argv", ["crapboard.web"]), \
+                patch("crapboard.web.Crapboard") as service, \
+                patch("crapboard.web.ThreadingHTTPServer"), \
+                patch("builtins.print"):
+            main()
+            service.assert_called_once_with("/existing-data")
+
+    def test_command_line_port_overrides_environment(self):
+        self.assertEqual(self.start_server(["--port", "8002"], {"CRAPBOARD_PORT": "invalid"}),
+                         ("127.0.0.1", 8002))
+
+    def test_zero_selects_a_free_port(self):
+        self.assertEqual(self.start_server(["--port", "0"]), ("127.0.0.1", 0))
+
+    def test_invalid_ports_are_rejected_before_server_starts(self):
+        for value in ("invalid", "-1", "65536"):
+            for arguments, environment in ((["--port", value], {}),
+                                           ([], {"CRAPBOARD_PORT": value})):
+                with self.subTest(value=value, arguments=arguments), \
+                        patch.dict(os.environ, environment, clear=True), \
+                        patch("sys.argv", ["crapboard.web", "--data-dir", "/unused", *arguments]), \
+                        patch("crapboard.web.Crapboard") as service, \
+                        patch("crapboard.web.ThreadingHTTPServer") as server, \
+                        patch("sys.stderr"):
+                    with self.assertRaises(SystemExit) as error:
+                        main()
+                    self.assertEqual(error.exception.code, 2)
+                    service.assert_not_called()
+                    server.assert_not_called()
 
 
 class BrowserFlowTests(unittest.TestCase):
     def test_stale_status_change_shows_attempt_and_current_record_for_retry(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             task = service.create_task(board["id"], "Fix sink")
             path = f"/tasks/{task['id']}"
@@ -37,7 +91,7 @@ class BrowserFlowTests(unittest.TestCase):
 
     def test_stale_task_form_preserves_both_edits_and_can_retry(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             task = service.create_task(board["id"], "Fix sink")
             path = f"/tasks/{task['id']}"
@@ -68,7 +122,7 @@ class BrowserFlowTests(unittest.TestCase):
 
     def test_stale_board_form_preserves_newer_record(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             path = f"/boards/{board['id']}"
             form = self.request(service, "GET", path)
@@ -84,7 +138,7 @@ class BrowserFlowTests(unittest.TestCase):
 
     def test_browser_shows_direct_edits_and_invalid_record_repair_error(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             task = service.create_task(board["id"], "Fix sink")
             path = Path(directory) / "tasks" / f"{task['id']}.md"
@@ -98,7 +152,7 @@ class BrowserFlowTests(unittest.TestCase):
 
     def test_owner_reviews_all_unfinished_board_work_with_blocker_explanations(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             home = service.create_board("Home")
             work = service.create_board("Work")
             parent = service.create_task(home["id"], "Renovate")
@@ -124,7 +178,7 @@ class BrowserFlowTests(unittest.TestCase):
 
     def test_owner_opens_ranked_what_next_across_and_within_boards(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             home = service.create_board("Home")
             work = service.create_board("Work")
             home_task = service.create_task(home["id"], "Repair sink")
@@ -148,7 +202,7 @@ class BrowserFlowTests(unittest.TestCase):
 
     def test_owner_archives_board_and_finds_it_for_restoration(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             task = service.create_task(board["id"], "Repair sink")
             board_path = f"/boards/{board['id']}"
@@ -167,11 +221,11 @@ class BrowserFlowTests(unittest.TestCase):
             self.assertEqual(self.last_status, 303)
             self.assertIn("Home</a>", self.request(service, "GET", "/"))
             self.assertIn("Repair sink", self.request(service, "GET", board_path))
-            self.assertEqual(TaskBoards(directory).get_task(task["id"])["status"], "To Do")
+            self.assertEqual(Crapboard(directory).get_task(task["id"])["status"], "To Do")
 
     def test_owner_archives_and_restores_task_in_browser(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             task = service.create_task(board["id"], "Repair sink")
             task_path = f"/tasks/{task['id']}"
@@ -191,7 +245,7 @@ class BrowserFlowTests(unittest.TestCase):
 
     def test_owner_manages_cross_board_dependencies_and_sees_blockers(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             home = service.create_board("Home")
             work = service.create_board("Work")
             prerequisite = service.create_task(home["id"], "Repair sink")
@@ -220,7 +274,7 @@ class BrowserFlowTests(unittest.TestCase):
 
     def test_owner_moves_task_tree_between_boards_in_browser(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             home = service.create_board("Home")
             work = service.create_board("Work")
             parent = service.create_task(home["id"], "Renovate")
@@ -238,12 +292,12 @@ class BrowserFlowTests(unittest.TestCase):
             self.assertLess(hierarchy.index("Renovate"), hierarchy.index("Paint"))
             self.assertLess(hierarchy.index("Paint"), hierarchy.index("Prime"))
             self.assertNotIn("Renovate", self.request(service, "GET", f"/boards/{home['id']}"))
-            self.assertEqual(TaskBoards(directory).get_task(grandchild["id"])["board_id"],
+            self.assertEqual(Crapboard(directory).get_task(grandchild["id"])["board_id"],
                              work["id"])
 
     def test_owner_creates_nested_subtasks_and_sees_hierarchy(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             parent = service.create_task(board["id"], "Renovate")
             parent_page = self.request(service, "GET", f"/tasks/{parent['id']}")
@@ -269,7 +323,7 @@ class BrowserFlowTests(unittest.TestCase):
 
     def test_owner_creates_board_and_task_then_changes_status_in_browser(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             self.request(service, "POST", "/boards", {"name": "Home"})
             board_id = service.list_boards()[0]["id"]
             self.request(service, "POST", "/tasks", {"board_id": board_id, "title": "Fix sink"})
@@ -286,16 +340,16 @@ class BrowserFlowTests(unittest.TestCase):
             self.assertEqual(self.last_status, 303)
             page = self.request(service, "GET", board_path)
             self.assertIn("Fix sink", page.split(">Doing</h2>")[1].split(">Done</h2>")[0])
-            self.assertEqual(TaskBoards(directory).get_task(task_id)["status"], "Doing")
+            self.assertEqual(Crapboard(directory).get_task(task_id)["status"], "Doing")
 
             error = self.request(service, "POST", f"/tasks/{task_id}/status", {"status": "Other"})
             self.assertEqual(self.last_status, 400)
             self.assertIn("status", error)
-            self.assertEqual(TaskBoards(directory).get_task(task_id)["status"], "Doing")
+            self.assertEqual(Crapboard(directory).get_task(task_id)["status"], "Doing")
 
     def test_owner_edits_task_details_and_clears_due_date_in_browser(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             task = service.create_task(board["id"], "Fix sink")
             path = f"/tasks/{task['id']}"
@@ -311,14 +365,14 @@ class BrowserFlowTests(unittest.TestCase):
             })
             self.assertEqual(self.last_status, 303)
             self.assertIn("Repair sink", self.request(service, "GET", path))
-            self.assertEqual(TaskBoards(directory).get_task(task["id"])["due_date"], "2026-10-31")
+            self.assertEqual(Crapboard(directory).get_task(task["id"])["due_date"], "2026-10-31")
 
             self.request(service, "POST", path, {
                 "title": "Repair sink", "notes": "Call plumber\n**Urgent**",
                 "priority": "5", "due_date": "",
             })
             self.assertEqual(self.last_status, 303)
-            cleared = TaskBoards(directory).get_task(task["id"])
+            cleared = Crapboard(directory).get_task(task["id"])
             self.assertIsNone(cleared["due_date"])
             self.assertEqual(cleared["notes"], "Call plumber\n**Urgent**")
 
@@ -327,14 +381,14 @@ class BrowserFlowTests(unittest.TestCase):
             })
             self.assertEqual(self.last_status, 400)
             self.assertIn("priority", error)
-            self.assertEqual(TaskBoards(directory).get_task(task["id"]), cleared)
+            self.assertEqual(Crapboard(directory).get_task(task["id"]), cleared)
 
             error = self.request(service, "POST", path, {
                 "title": "Wrong", "notes": "Wrong", "priority": "2", "due_date": "2026-02-30",
             })
             self.assertEqual(self.last_status, 400)
             self.assertIn("due date", error)
-            self.assertEqual(TaskBoards(directory).get_task(task["id"]), cleared)
+            self.assertEqual(Crapboard(directory).get_task(task["id"]), cleared)
 
     def request(self, service, method, path, fields=None):
         handler = object.__new__(make_handler(service))
@@ -351,9 +405,12 @@ class BrowserFlowTests(unittest.TestCase):
 
     def test_owner_creates_and_views_board_and_task(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(Path(directory))
+            service = Crapboard(Path(directory))
             self.request(service, "POST", "/boards", {"name": "Home"})
-            self.assertIn("Home", self.request(service, "GET", "/"))
+            page = self.request(service, "GET", "/")
+            self.assertIn("Home", page)
+            self.assertIn("<title>Boards · crapboard</title>", page)
+            self.assertIn('<a href="/">crapboard</a>', page)
             board_id = service.list_boards()[0]["id"]
             self.request(
                 service,
@@ -365,7 +422,7 @@ class BrowserFlowTests(unittest.TestCase):
 
     def test_owner_edits_board_name_and_priority_in_browser(self):
         with tempfile.TemporaryDirectory() as directory:
-            service = TaskBoards(directory)
+            service = Crapboard(directory)
             board = service.create_board("Home")
             task = service.create_task(board["id"], "Fix sink")
             board_path = f"/boards/{board['id']}"
@@ -391,6 +448,6 @@ class BrowserFlowTests(unittest.TestCase):
             )
             self.assertEqual(self.last_status, 400)
             self.assertIn("priority", error)
-            restarted = TaskBoards(directory)
+            restarted = Crapboard(directory)
             self.assertEqual(restarted.get_board(board["id"])["name"], "House")
             self.assertEqual(restarted.get_board(board["id"])["priority"], 5)

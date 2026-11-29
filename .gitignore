@@ -1,4 +1,5 @@
 .git-data/
+/crapboard-data/
 __pycache__/
 *.pyc
 .venv/
