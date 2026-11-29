@@ -108,3 +108,22 @@ create a new preview before retrying. Supported actions are `update_board`, `upd
 
 Run `uv run python -m unittest discover -s tests -v` for the service, browser, and MCP checks.
 Run `uv run python tools/style.py format` and `uv run python tools/style.py lint` for formatting and linting.
+
+## Container image
+
+Stable version tags such as `v0.1.0` publish a Linux x86-64 image at
+`ghcr.io/danpicton/crapboard` after CI passes. Use the version tag to pin a deployment.
+`latest` is updated when a stable release is published.
+
+Mount persistent storage at `/data` and make it writable by UID and GID `10001`.
+Mount the passphrase file separately and make it readable by the same user.
+The image listens on port 8000 and uses the same HTTPS origin settings as
+[private network browser access](#private-network-browser-access). Set
+`CRAPBOARD_AUTH_SECRET_FILE` to the path inside the container and configure
+`CRAPBOARD_ALLOWED_ORIGINS` for the addresses used by browsers.
+
+## GitHub setup
+
+Require the `CI checks` status check for pull requests into `main`. GitHub lets you select
+it after the workflow has run. Set the GHCR package visibility to **Public** in the package
+settings after the first successful release to enable anonymous pulls.

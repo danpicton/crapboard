@@ -1,5 +1,6 @@
 .git-data/
 /crapboard-data/
+/release-helper.md
 boards/
 tasks/
 .previews/
