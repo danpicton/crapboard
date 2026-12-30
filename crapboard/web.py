@@ -74,6 +74,14 @@ li{{padding:.4rem 0}}.card{{border:1px solid #d7dce3;border-radius:.5rem;padding
 </header>{content}</body></html>"""
 
 
+def _invalid_notice(invalid):
+    if not invalid:
+        return ""
+    noun = "invalid record" if len(invalid) == 1 else "invalid records"
+    return (f'<p class="card"><strong>Some work may be missing:</strong> '
+            f'<a href="/invalid-records">{len(invalid)} {noun}</a> to repair.</p>')
+
+
 def _task_tree(tasks, parent_id=None):
     known_ids = {task["id"] for task in tasks}
     children = [task for task in tasks if task["parent_id"] == parent_id or
@@ -99,7 +107,7 @@ def make_handler(service, auth=None):
                     csrf = ('<input type="hidden" name="_csrf" value="'
                             + html.escape(session["csrf"], quote=True) + '">')
                     body = body.replace("</form>", csrf + "</form>")
-            encoded = body.encode("utf-8")
+            encoded = body.encode("utf-8", "replace")
             self.send_response(status)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(encoded)))
@@ -162,6 +170,16 @@ def make_handler(service, auth=None):
         def _do_GET(self):
             parsed = urlparse(self.path)
             path = parsed.path
+            if path == "/invalid-records":
+                invalid = service.list_invalid_records()
+                items = "".join(f'<li><code>{html.escape(item["path"])}</code>: '
+                                f'{html.escape(item["reason"])}</li>' for item in invalid)
+                content = "<h1>Invalid records</h1>" + (
+                    '<p>These files in the data directory are left out of boards and tasks. '
+                    'They have not been changed. Repair a file and reload to bring it back.</p>'
+                    f'<ul>{items}</ul>' if invalid else "<p>No invalid records.</p>")
+                self._send(200, _page("Invalid records", content))
+                return
             if path == "/what-next":
                 board_id = parse_qs(parsed.query).get("board_id", [None])[0]
                 try:
@@ -184,6 +202,7 @@ def make_handler(service, auth=None):
                 if board_id is not None:
                     heading += " · " + service.get_board(board_id)["name"]
                 content = (f'<h1>{html.escape(heading)}</h1>'
+                           + _invalid_notice(service.list_invalid_records()) +
                            '<p>Score = 2 × board priority + task priority; '
                            'overdue +6, due today +4, due within three days +2. '
                            'Ties use due date, title, then task ID.</p>'
@@ -199,7 +218,8 @@ def make_handler(service, auth=None):
                     for board in boards
                 )
                 content = (
-                    "<h1>Boards</h1><ul>" + items + "</ul>"
+                    "<h1>Boards</h1>" + _invalid_notice(service.list_invalid_records())
+                    + "<ul>" + items + "</ul>"
                     '<p><a href="/boards/archived">Archived boards</a></p>'
                     '<form method="post" action="/boards">'
                     '<input name="name" aria-label="Board name" required placeholder="New board name">'
@@ -242,6 +262,7 @@ def make_handler(service, auth=None):
                               f'<small>{html.escape(task["status"])}</small>'
                               f'{explanations}</li>')
                 content = (f'<h1>Unfinished work · {html.escape(board["name"])}</h1>'
+                           + _invalid_notice(service.list_invalid_records()) +
                            f'<p><a href="/boards/{quote(board_id)}">Back to board</a></p>'
                            f'<ul>{items}</ul>')
                 self._send(200, _page("Unfinished work", content))
@@ -371,6 +392,7 @@ def make_handler(service, auth=None):
                             if task["archived"]]
                 content = (
                     f'<h1>{html.escape(board["name"])}</h1>'
+                    + _invalid_notice(service.list_invalid_records()) +
                     f'<p>Priority: {board["priority"]}</p>'
                     f'<p><a href="/what-next?board_id={quote(board_id)}">'
                     'What next on this board</a></p>'

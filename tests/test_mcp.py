@@ -254,7 +254,17 @@ class MCPReadContractTests(unittest.TestCase):
                 "protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {
                     "name": "test", "version": "1"}}}, {"method": "notifications/initialized"},
                 {"id": 2, "method": "tools/call", "params": {
-                    "name": "what_next", "arguments": {"board_id": home["id"]}}}])
+                    "name": "get_task", "arguments": {"task_id": ready["id"]}}},
+                {"id": 3, "method": "tools/call", "params": {
+                    "name": "list_tasks", "arguments": {"board_id": home["id"]}}},
+                {"id": 4, "method": "tools/call", "params": {
+                    "name": "list_invalid_records", "arguments": {}}}])
+            self.assertEqual([task["title"] for task in
+                              error[3]["result"]["structuredContent"]["items"]],
+                             ["Renovate", "Paint"])
+            self.assertEqual(error[4]["result"]["structuredContent"]["items"], [{
+                "kind": "tasks", "id": ready["id"], "path": f"tasks/{ready['id']}.md",
+                "reason": "priority must be an integer from 1 to 5"}])
             self.assertTrue(error[2]["result"]["isError"])
             self.assertIn("priority must be an integer from 1 to 5",
                           error[2]["result"]["content"][0]["text"])

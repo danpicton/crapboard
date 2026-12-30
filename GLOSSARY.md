@@ -25,6 +25,9 @@ A task with at least one unfinished dependency. Its status may still be Doing or
 **Actionable task**:
 An unfinished, unarchived task with no unfinished subtasks or unfinished dependencies. These are the tasks suggested when asking what to work on next.
 
+**Invalid record**:
+A board or task file that cannot be read or validated, or a task linked to one. It is left out of every view until its file is repaired.
+
 **Archived task**:
 A task removed from active views while its record and links to other tasks remain available.
 

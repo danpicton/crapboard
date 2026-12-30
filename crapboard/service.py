@@ -3,6 +3,7 @@
 import json
 import hashlib
 import base64
+import os
 import sqlite3
 import threading
 import tempfile
@@ -47,35 +48,55 @@ def _descendant_ids(task_id, tasks):
     return descendants
 
 
-def _validate_references(boards, tasks, paths):
-    for task_id, task in tasks.items():
-        path = paths[task_id]
-        def invalid(reason):
-            raise ValueError(f"Invalid Markdown record: {path}: {reason}")
+def _in_cycle(task_id, tasks, links):
+    return any(_reachable(linked_id, task_id,
+                          lambda current: links(tasks[current]) if current in tasks else [])
+               for linked_id in links(tasks[task_id]))
 
-        if task["board_id"] not in boards:
-            invalid("board_id references a missing board")
-        parent_id = task["parent_id"]
-        if parent_id is not None:
-            if parent_id not in tasks:
-                invalid("parent_id references a missing task")
-            if tasks[parent_id]["board_id"] != task["board_id"]:
-                invalid("a subtask parent must be on the same board")
-        if len(task["dependencies"]) != len(set(task["dependencies"])):
-            invalid("duplicate dependency")
-        if any(dependency_id not in tasks for dependency_id in task["dependencies"]):
-            invalid("dependency references a missing task")
-    for task_id, task in tasks.items():
-        path = paths[task_id]
-        parent_id = task["parent_id"]
-        if parent_id is not None and _reachable(parent_id, task_id,
-                                                lambda current: [tasks[current]["parent_id"]]
-                                                if tasks[current]["parent_id"] is not None else []):
-            raise ValueError(f"Invalid Markdown record: {path}: task parent cycle is not allowed")
-        for dependency_id in task["dependencies"]:
-            if _reachable(dependency_id, task_id,
-                          lambda current: tasks[current]["dependencies"]):
-                raise ValueError(f"Invalid Markdown record: {path}: dependency cycle is not allowed")
+
+def _link_problem(task, boards, tasks, invalid):
+    """Explain why a task's links cannot be followed, or return None when they can."""
+    def unusable(field, kind, record_id):
+        noun = kind.removesuffix("s")
+        if (kind, record_id) in invalid:
+            return f"{field} references invalid {noun} {record_id}"
+        return f"{field} references a missing {noun}"
+
+    if task["board_id"] not in boards:
+        return unusable("board_id", "boards", task["board_id"])
+    parent_id = task["parent_id"]
+    if parent_id is not None:
+        if parent_id not in tasks:
+            return unusable("parent_id", "tasks", parent_id)
+        if tasks[parent_id]["board_id"] != task["board_id"]:
+            return "a subtask parent must be on the same board"
+    if len(task["dependencies"]) != len(set(task["dependencies"])):
+        return "duplicate dependency"
+    for dependency_id in task["dependencies"]:
+        if dependency_id not in tasks:
+            return unusable("dependency", "tasks", dependency_id)
+    return None
+
+
+def _set_aside_broken_links(boards, tasks, invalid):
+    """Move tasks with unusable links, and tasks relying on them, from tasks to invalid."""
+    def set_aside(problems):
+        for task_id, reason in problems.items():
+            invalid["tasks", task_id] = {"reason": reason,
+                                         "parent_id": tasks.pop(task_id)["parent_id"]}
+
+    cycles = {}
+    for task_id in tasks:
+        if _in_cycle(task_id, tasks, lambda task: [task["parent_id"]] if task["parent_id"] else []):
+            cycles[task_id] = "task parent cycle is not allowed"
+        elif _in_cycle(task_id, tasks, lambda task: task["dependencies"]):
+            cycles[task_id] = "dependency cycle is not allowed"
+    set_aside(cycles)
+    # Each pass can strand further tasks, so repeat until every remaining link is usable.
+    while problems := {task_id: problem for task_id, task in tasks.items()
+                       if (problem := _link_problem(task, boards, tasks, invalid))}:
+        set_aside(problems)
+
 
 # Keep score policy separate from stored priorities so ranking can be tuned later.
 RANKING_WEIGHTS = {"board_priority": 2, "overdue": 6, "today": 4, "near_due": 2}
@@ -89,13 +110,32 @@ def _record_text(record):
     return "\n".join(lines).rstrip() + "\n"
 
 
+def _write_synced(path, content):
+    """Write bytes that will survive a power cut once this returns."""
+    with path.open("wb") as file:
+        file.write(content)
+        file.flush()
+        os.fsync(file.fileno())
+
+
+def _sync_directory(path):
+    """Make completed renames in a directory durable."""
+    if os.name == "nt":  # Windows cannot open a directory to sync it.
+        return
+    descriptor = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def _read_record(path):
     try:
         lines = path.read_text(encoding="utf-8").splitlines()
     except UnicodeError as error:
-        raise ValueError(f"Invalid Markdown record: {path}: invalid UTF-8") from error
+        raise ValueError("invalid UTF-8") from error
     if not lines or lines[0] != "---":
-        raise ValueError(f"Invalid Markdown record: {path}")
+        raise ValueError("the file must start with a --- metadata block")
     try:
         end = lines.index("---", 1)
         pairs = [line.split(": ", 1) for line in lines[1:end]]
@@ -103,15 +143,15 @@ def _read_record(path):
             raise ValueError("Invalid metadata")
         metadata = dict(pairs)
         record = {key: json.loads(value) for key, value in metadata.items()}
-    except (ValueError, json.JSONDecodeError) as error:
-        raise ValueError(f"Invalid Markdown record: {path}") from error
+    except (ValueError, RecursionError) as error:
+        raise ValueError("metadata must be unique 'key: JSON value' lines ending with ---") from error
     record["notes"] = "\n".join(lines[end + 1 :]).strip("\n")
     return record
 
 
 def _validate_record(kind, path, record):
     def invalid(reason):
-        raise ValueError(f"Invalid Markdown record: {path}: {reason}")
+        raise ValueError(reason)
 
     if not isinstance(record.get("id"), str) or record["id"] != path.stem:
         invalid("id must match filename")
@@ -131,7 +171,10 @@ def _validate_record(kind, path, record):
         invalid("title is required")
     if record.get("status") not in ("To Do", "Doing", "Done"):
         invalid("status must be To Do, Doing, or Done")
-    if record.get("parent_id") is not None and not isinstance(record["parent_id"], str):
+    for key in ("parent_id", "due_date"):
+        if key not in record:
+            invalid(f"{key} is required; use null when there is none")
+    if record["parent_id"] is not None and not isinstance(record["parent_id"], str):
         invalid("parent_id must be a task ID or null")
     dependencies = record.get("dependencies")
     if not isinstance(dependencies, list) or any(not isinstance(item, str)
@@ -162,8 +205,10 @@ class Crapboard:
         self.rebuild_index()
 
     def rebuild_index(self):
-        records = []
-        boards, tasks, paths = {}, {}, {}
+        """Index every usable record, setting invalid ones aside without changing them."""
+        # Taken first so an edit made while reading is noticed by the next refresh.
+        signature = self._record_signature()
+        boards, tasks, orders, invalid = {}, {}, {}, {}
         previous_order = {}
         if self.index_path.exists():
             try:
@@ -174,16 +219,26 @@ class Crapboard:
                 previous_order = {}
         for kind in ("boards", "tasks"):
             for path in sorted((self.data_dir / kind).glob("*.md")):
-                record = _read_record(path)
-                _validate_record(kind, path, record)
-                if record["id"] in paths:
-                    raise ValueError(f"Invalid Markdown record: {path}: duplicate record ID")
-                paths[record["id"]] = path
+                record = {}
+                try:
+                    record = _read_record(path)
+                    _validate_record(kind, path, record)
+                    if record["id"] in orders:
+                        raise ValueError("duplicate record ID")
+                    orders[record["id"]] = previous_order.get(
+                        record["id"], len(previous_order) + path.stat().st_mtime_ns)
+                except (OSError, ValueError) as error:
+                    reason = (f"the file cannot be read ({error.strerror})"
+                              if isinstance(error, OSError) else str(error))
+                    invalid[kind, path.stem] = {"reason": reason,
+                                                "parent_id": record.get("parent_id")}
+                    continue
                 (boards if kind == "boards" else tasks)[record["id"]] = record
-                order = previous_order.get(record["id"], len(previous_order) + path.stat().st_mtime_ns)
-                records.append((order, record["id"], kind, record.get("board_id"),
-                                json.dumps(record)))
-        _validate_references(boards, tasks, paths)
+        _set_aside_broken_links(boards, tasks, invalid)
+        records = [(orders[record["id"]], record["id"], kind, record.get("board_id"),
+                    json.dumps(record))
+                   for kind, group in (("boards", boards), ("tasks", tasks))
+                   for record in group.values()]
         records.sort(key=lambda row: row[0])
         temporary = self.index_path.with_name(f"index.{uuid.uuid4().hex}.tmp")
         try:
@@ -197,13 +252,18 @@ class Crapboard:
             temporary.replace(self.index_path)
         finally:
             temporary.unlink(missing_ok=True)
-        self._index_signature = self._record_signature()
+        self._invalid = invalid
+        self._index_signature = signature
 
     def _record_signature(self):
         signature = []
         for kind in ("boards", "tasks"):
             for path in sorted((self.data_dir / kind).glob("*.md")):
-                signature.append((kind, path.name, hashlib.sha256(path.read_bytes()).digest()))
+                try:
+                    digest = hashlib.sha256(path.read_bytes()).digest()
+                except OSError:
+                    digest = None
+                signature.append((kind, path.name, digest))
         return tuple(signature)
 
     def _refresh_index(self):
@@ -213,14 +273,33 @@ class Crapboard:
     def _save(self, kind, record):
         path = self.data_dir / kind / f"{record['id']}.md"
         temporary = path.with_suffix(".tmp")
-        temporary.write_text(_record_text(record), encoding="utf-8")
-        temporary.replace(path)
+        try:
+            _write_synced(temporary, _record_text(record).encode("utf-8"))
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+        _sync_directory(path.parent)
         with closing(sqlite3.connect(self.index_path)) as database, database:
             database.execute(
                 "INSERT OR REPLACE INTO records VALUES (?, ?, ?, ?)",
                 (record["id"], kind, record.get("board_id"), json.dumps(record)),
             )
         return record
+
+    def list_invalid_records(self):
+        """List records left out of every other result, with the reason to repair each one."""
+        self._refresh_index()
+        return [{"kind": kind, "id": record_id, "path": f"{kind}/{record_id}.md",
+                 "reason": problem["reason"]}
+                for (kind, record_id), problem in sorted(self._invalid.items())]
+
+    def _reject_invalid_subtasks(self, task_ids):
+        """Stop a change to a whole task tree when part of that tree is set aside."""
+        for (kind, record_id), problem in self._invalid.items():
+            parent_id = problem["parent_id"]
+            if kind == "tasks" and isinstance(parent_id, str) and parent_id in task_ids:
+                raise ValueError(f"Repair the invalid subtask first: tasks/{record_id}.md: "
+                                 f"{problem['reason']}")
 
     def record_version(self, kind, record_id):
         """Return a token for the exact Markdown bytes currently on disk."""
@@ -241,6 +320,9 @@ class Crapboard:
                 "SELECT payload FROM records WHERE id = ? AND kind = ?", (record_id, kind)
             ).fetchone()
         if row is None:
+            if problem := self._invalid.get((kind, record_id)):
+                raise ValueError(f"Invalid Markdown record: {kind}/{record_id}.md: "
+                                 f"{problem['reason']}")
             raise KeyError(record_id)
         return json.loads(row[0])
 
@@ -387,6 +469,7 @@ class Crapboard:
             descendants = _descendant_ids(task["id"], tasks)
             if any(other["id"] in descendants and other["status"] != "Done" for other in tasks):
                 raise ValueError("A parent cannot be Done with unfinished descendants")
+            self._reject_invalid_subtasks(descendants | {task["id"]})
 
     def set_task_status(self, task_id, status, *, expected_version=None):
         task = self.get_task(task_id)
@@ -539,6 +622,7 @@ class Crapboard:
 
         tasks = self.list_tasks(root["board_id"], include_archived=True)
         descendants = _descendant_ids(task_id, tasks) | {task_id}
+        self._reject_invalid_subtasks(descendants)
         moved = []
         for task in tasks:
             if task["id"] in descendants:
@@ -554,12 +638,13 @@ class Crapboard:
                 path = self.data_dir / "tasks" / f"{task['id']}.md"
                 temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
                 original = path.read_bytes()
-                temporary.write_text(_record_text(task), encoding="utf-8")
                 staged.append((path, temporary, original))
+                _write_synced(temporary, _record_text(task).encode("utf-8"))
             with closing(sqlite3.connect(self.index_path)) as database, database:
                 for path, temporary, original in staged:
                     temporary.replace(path)
                     replaced.append((path, original))
+                _sync_directory(self.data_dir / "tasks")
                 for task in moved:
                     database.execute(
                         "UPDATE records SET board_id = ?, payload = ? WHERE id = ? AND kind = 'tasks'",
@@ -568,8 +653,9 @@ class Crapboard:
         except Exception:
             for path, original in reversed(replaced):
                 recovery = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
-                recovery.write_bytes(original)
+                _write_synced(recovery, original)
                 recovery.replace(path)
+            _sync_directory(self.data_dir / "tasks")
             raise
         finally:
             for _, temporary, _ in staged:
@@ -578,15 +664,21 @@ class Crapboard:
 
     def _markdown_snapshot(self):
         self._refresh_index()
-        return {f"{kind}/{path.name}": path.read_bytes()
-                for kind in ("boards", "tasks")
-                for path in (self.data_dir / kind).glob("*.md")}
+        snapshot = {}
+        for kind in ("boards", "tasks"):
+            for path in (self.data_dir / kind).glob("*.md"):
+                try:
+                    snapshot[f"{kind}/{path.name}"] = path.read_bytes()
+                except OSError:
+                    continue  # Already reported as an invalid record.
+        return snapshot
 
     def preview_changes(self, operations):
         """Stage explicit changes and return their exact proposed record results."""
         if not isinstance(operations, list) or not operations:
             raise ValueError("Operations must be a nonempty list")
         before = self._markdown_snapshot()
+        skipped = {item["path"] for item in self.list_invalid_records()}
         with tempfile.TemporaryDirectory() as directory:
             staging = Path(directory)
             for relative, content in before.items():
@@ -637,7 +729,7 @@ class Crapboard:
             before_board = _read_record_from_bytes(before[f"boards/{board_id}.md"])
             after_board = _read_record_from_bytes(after[f"boards/{board_id}.md"])
             for relative in sorted(before):
-                if not relative.startswith("tasks/"):
+                if not relative.startswith("tasks/") or relative in skipped:
                     continue
                 old_task = _read_record_from_bytes(before[relative])
                 if old_task["board_id"] != board_id:
@@ -681,17 +773,25 @@ class Crapboard:
                 path = self.data_dir / change["path"]
                 temporary = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
                 try:
-                    temporary.write_bytes(base64.b64decode(change["content"]))
+                    _write_synced(temporary, base64.b64decode(change["content"]))
                     temporary.replace(path)
                     replaced.append(path)
                 finally:
                     temporary.unlink(missing_ok=True)
+            for directory in {path.parent for path in replaced}:
+                _sync_directory(directory)
             self.rebuild_index()
+            changed = {change["path"] for change in payload["changes"]}
+            for item in self.list_invalid_records():
+                if item["path"] in changed:
+                    raise ValueError(f"Invalid Markdown record: {item['path']}: {item['reason']}")
         except Exception:
             for path in reversed(replaced):
                 recovery = path.with_name(f"{path.name}.{uuid.uuid4().hex}.tmp")
-                recovery.write_bytes(before[str(path.relative_to(self.data_dir))])
+                _write_synced(recovery, before[str(path.relative_to(self.data_dir))])
                 recovery.replace(path)
+            for directory in {path.parent for path in replaced}:
+                _sync_directory(directory)
             self.rebuild_index()
             raise
         preview_path.unlink()
@@ -733,8 +833,8 @@ def _coordinated(method):
 
 
 for _method_name in (
-        "rebuild_index", "record_version", "create_board", "get_board", "update_board",
-        "list_boards", "archive_board", "restore_board", "create_task", "get_task",
+        "rebuild_index", "list_invalid_records", "record_version", "create_board", "get_board",
+        "update_board", "list_boards", "archive_board", "restore_board", "create_task", "get_task",
         "unmet_dependencies", "add_dependency", "remove_dependency", "set_task_status",
         "update_task", "list_tasks", "board_review", "what_next", "archive_task",
         "restore_task", "move_task_tree", "preview_changes", "commit_preview"):
