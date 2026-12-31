@@ -35,6 +35,8 @@ READ_TOOLS = [
           BOARD_ID, ("board_id",)),
     _tool("what_next", "Get ranked actionable tasks and score factors, across boards or on one board.",
           BOARD_ID),
+    _tool("list_invalid_records", "List Markdown records that need repair, with file path and reason. "
+          "They, and tasks linked to them, are missing from the results of every other tool."),
 ]
 
 WRITE_TOOLS = [
@@ -83,6 +85,8 @@ def _read(service, name, arguments):
         return service.board_review(arguments["board_id"])
     if name == "what_next":
         return service.what_next(arguments.get("board_id"))
+    if name == "list_invalid_records":
+        return service.list_invalid_records()
     raise ValueError(f"Unknown tool: {name}")
 
 

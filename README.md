@@ -86,7 +86,18 @@ pass `null` to clear a due date or parent. Invalid status, blockers, dependency 
 other validation failures return tool errors without saving the update.
 
 The process speaks MCP over stdin and stdout, so stdout is reserved for protocol messages.
-Invalid Markdown records remain on disk and appear as tool errors until repaired.
+
+## Invalid records
+
+A board or task file that cannot be read or validated is left untouched on disk and skipped, along
+with any task whose board, parent, or dependency is invalid. Everything else stays usable. The
+browser shows a notice linking to `/invalid-records`, and the `list_invalid_records` MCP tool returns
+the same list, with each file's path in the data directory and the reason. Repair the file and
+the skipped records return on the next request; no restart is needed.
+
+Opening or changing an invalid record returns an error. A task with an invalid subtask cannot be
+marked Done or moved to another board until the subtask is repaired. If a file is too damaged to
+show its parent, crapboard cannot apply that check.
 
 ## MCP changes
 

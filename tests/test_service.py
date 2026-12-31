@@ -1,3 +1,5 @@
+import os
+import stat
 import tempfile
 import unittest
 from datetime import date
@@ -8,7 +10,7 @@ from crapboard.service import ConflictError, Crapboard
 
 
 class BoardAndTaskTests(unittest.TestCase):
-    def test_rebuild_rejects_broken_links_and_cycles_without_rewriting_markdown(self):
+    def test_broken_links_and_cycles_are_reported_without_rewriting_markdown(self):
         cases = (
             ("missing board", lambda text, ids: text.replace(ids["home"], "missing"),
              "board_id references a missing board", "child"),
@@ -39,10 +41,14 @@ class BoardAndTaskTests(unittest.TestCase):
                 path = Path(directory) / "tasks" / f"{ids[target]}.md"
                 invalid = change(path.read_text(), ids).encode()
                 path.write_bytes(invalid)
+                service.rebuild_index()
+                reasons = {item["id"]: item["reason"] for item in service.list_invalid_records()}
+                self.assertRegex(reasons[ids[target]], error)
                 with self.assertRaisesRegex(ValueError, error):
-                    service.rebuild_index()
-                with self.assertRaisesRegex(ValueError, error):
-                    service.list_boards()
+                    service.get_task(ids[target])
+                self.assertEqual([board["name"] for board in service.list_boards()],
+                                 ["Home", "Work"])
+                self.assertEqual(service.get_task(other["id"])["title"], "Other")
                 self.assertEqual(path.read_bytes(), invalid)
 
     def test_what_next_excludes_parent_with_unfinished_deep_descendant_after_file_edit(self):
@@ -108,8 +114,7 @@ class BoardAndTaskTests(unittest.TestCase):
             path.write_bytes(invalid)
             with self.assertRaisesRegex(ValueError, "priority.*1 to 5"):
                 service.get_task(task["id"])
-            with self.assertRaisesRegex(ValueError, "priority.*1 to 5"):
-                service.list_tasks(board["id"])
+            self.assertEqual(service.list_tasks(board["id"]), [])
             self.assertEqual(path.read_bytes(), invalid)
 
     def test_board_review_includes_blocked_work_and_explains_its_blockers(self):
@@ -542,6 +547,185 @@ class BoardAndTaskTests(unittest.TestCase):
             service = Crapboard(Path(directory))
             with self.assertRaises(KeyError):
                 service.create_task("missing", "Fix sink")
+
+
+class InvalidRecordTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.data = Path(directory.name)
+        self.service = Crapboard(self.data)
+        self.home = self.service.create_board("Home")
+
+    def path(self, task):
+        return self.data / "tasks" / f"{task['id']}.md"
+
+    def corrupt(self, task):
+        """Break a field while leaving the record's links readable."""
+        path = self.path(task)
+        path.write_text(path.read_text().replace("priority: 3", "priority: 9"))
+
+    def reasons(self, service=None):
+        return {item["path"]: item["reason"]
+                for item in (service or self.service).list_invalid_records()}
+
+    def test_unreadable_files_do_not_affect_other_records_or_startup(self):
+        good = self.service.create_task(self.home["id"], "Good")
+        template = self.path(good).read_text()
+        contents = {
+            "empty": b"",
+            "truncated": b'---\nid: "truncated"\n',
+            "encoding": b"---\n\xff\n---\n",
+            "json": b"---\nid: nope\n---\n",
+            "nested": b"---\nid: " + b"[" * 100_000 + b"\n---\n",
+            "list-parent": template.replace(good["id"], "list-parent").replace(
+                "parent_id: null", 'parent_id: ["x"]').encode(),
+            "renamed": template.encode(),
+            "no-parent": template.replace(good["id"], "no-parent").replace(
+                "parent_id: null\n", "").encode(),
+            "no-due-date": template.replace(good["id"], "no-due-date").replace(
+                "due_date: null\n", "").encode(),
+        }
+        for name, content in contents.items():
+            (self.data / "tasks" / f"{name}.md").write_bytes(content)
+        (self.data / "tasks" / "folder.md").mkdir()
+        (self.data / "boards" / "broken.md").write_bytes(b"")
+
+        for service in (self.service, Crapboard(self.data)):
+            self.assertEqual([task["title"] for task in service.list_tasks(self.home["id"])],
+                             ["Good"])
+            self.assertEqual([item["task"]["title"] for item in service.what_next()], ["Good"])
+            reasons = self.reasons(service)
+            self.assertEqual(set(reasons), {f"tasks/{name}.md" for name in contents}
+                             | {"tasks/folder.md", "boards/broken.md"})
+            self.assertTrue(all(reasons.values()))
+
+        self.service.update_task(good["id"], title="Better", status="Done")
+        self.service.create_task(self.home["id"], "Another")
+        for name, content in contents.items():
+            self.assertEqual((self.data / "tasks" / f"{name}.md").read_bytes(), content)
+
+    def test_records_linked_to_an_invalid_record_are_skipped_until_it_is_repaired(self):
+        prerequisite = self.service.create_task(self.home["id"], "Prerequisite")
+        dependent = self.service.create_task(self.home["id"], "Dependent")
+        self.service.add_dependency(dependent["id"], prerequisite["id"])
+        child = self.service.create_task(self.home["id"], "Child", parent_id=dependent["id"])
+        self.service.create_task(self.home["id"], "Unrelated")
+        original = self.path(prerequisite).read_bytes()
+        self.corrupt(prerequisite)
+
+        self.assertEqual([task["title"] for task in self.service.list_tasks(self.home["id"])],
+                         ["Unrelated"])
+        reasons = {item["id"]: item["reason"] for item in self.service.list_invalid_records()}
+        self.assertEqual(set(reasons), {prerequisite["id"], dependent["id"], child["id"]})
+        self.assertIn("priority", reasons[prerequisite["id"]])
+        self.assertIn(f"invalid task {prerequisite['id']}", reasons[dependent["id"]])
+        self.assertIn(f"invalid task {dependent['id']}", reasons[child["id"]])
+
+        self.path(prerequisite).write_bytes(original)
+        self.assertEqual(self.service.list_invalid_records(), [])
+        self.assertEqual(len(self.service.list_tasks(self.home["id"])), 4)
+
+    def test_tasks_on_an_invalid_board_are_skipped_with_other_boards_intact(self):
+        task = self.service.create_task(self.home["id"], "Stranded")
+        work = self.service.create_board("Work")
+        (self.data / "boards" / f"{self.home['id']}.md").write_text("broken")
+        self.assertEqual([board["id"] for board in self.service.list_boards()], [work["id"]])
+        self.assertIn(f"invalid board {self.home['id']}", self.reasons()[f"tasks/{task['id']}.md"])
+        with self.assertRaisesRegex(ValueError, "Invalid Markdown record"):
+            self.service.create_task(self.home["id"], "New")
+        self.service.create_task(work["id"], "New")
+
+    def test_writes_refuse_to_touch_or_link_to_an_invalid_record(self):
+        broken = self.service.create_task(self.home["id"], "Broken")
+        good = self.service.create_task(self.home["id"], "Good")
+        work = self.service.create_board("Work")
+        self.corrupt(broken)
+        before = {path: path.read_bytes() for path in (self.data / "tasks").glob("*.md")}
+        writes = {
+            "update": lambda: self.service.update_task(broken["id"], title="Changed"),
+            "status": lambda: self.service.set_task_status(broken["id"], "Done"),
+            "archive": lambda: self.service.archive_task(broken["id"]),
+            "move": lambda: self.service.move_task_tree(broken["id"], work["id"]),
+            "subtask": lambda: self.service.create_task(self.home["id"], "Sub",
+                                                        parent_id=broken["id"]),
+            "dependency": lambda: self.service.add_dependency(good["id"], broken["id"]),
+            "dependencies": lambda: self.service.update_task(good["id"],
+                                                             dependencies=[broken["id"]]),
+            "parent": lambda: self.service.update_task(good["id"], parent_id=broken["id"]),
+            "preview": lambda: self.service.preview_changes(
+                [{"action": "archive_task", "task_id": broken["id"]}]),
+        }
+        for label, write in writes.items():
+            with self.subTest(write=label):
+                with self.assertRaisesRegex(ValueError, f"tasks/{broken['id']}.md: priority"):
+                    write()
+                self.assertEqual({path: path.read_bytes()
+                                  for path in (self.data / "tasks").glob("*.md")}, before)
+
+    def test_parent_cannot_be_finished_or_moved_past_an_invalid_subtask(self):
+        parent = self.service.create_task(self.home["id"], "Parent")
+        middle = self.service.create_task(self.home["id"], "Middle", parent_id=parent["id"])
+        child = self.service.create_task(self.home["id"], "Child", parent_id=middle["id"])
+        work = self.service.create_board("Work")
+        self.service.set_task_status(child["id"], "Done")
+        self.service.set_task_status(middle["id"], "Done")
+        self.corrupt(child)
+        for write in (lambda: self.service.set_task_status(parent["id"], "Done"),
+                      lambda: self.service.update_task(parent["id"], status="Done"),
+                      lambda: self.service.move_task_tree(parent["id"], work["id"])):
+            with self.assertRaisesRegex(ValueError, f"invalid subtask.*{child['id']}"):
+                write()
+        self.assertEqual(self.service.get_task(parent["id"]), parent)
+        self.service.update_task(parent["id"], title="Still editable")
+
+    def test_bulk_changes_work_alongside_an_invalid_record(self):
+        broken = self.service.create_task(self.home["id"], "Broken")
+        good = self.service.create_task(self.home["id"], "Good")
+        self.corrupt(broken)
+        invalid = self.path(broken).read_bytes()
+        (self.data / "tasks" / "folder.md").mkdir()
+        proposal = self.service.preview_changes(
+            [{"action": "archive_board", "board_id": self.home["id"]}])
+        self.assertEqual([effect["id"] for effect in proposal["effects"]], [good["id"]])
+        self.service.commit_preview(proposal["preview_id"], confirm=True)
+        self.assertTrue(self.service.get_board(self.home["id"])["archived"])
+        self.assertEqual(self.path(broken).read_bytes(), invalid)
+
+
+class DurableWriteTests(unittest.TestCase):
+    def test_record_writes_sync_the_file_before_rename_and_the_directory_after(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = Crapboard(directory)
+            home = service.create_board("Home")
+            work = service.create_board("Work")
+            task = service.create_task(home["id"], "Task")
+            path = Path(directory) / "tasks" / f"{task['id']}.md"
+            proposal = service.preview_changes(
+                [{"action": "archive_task", "task_id": task["id"]}])
+            writes = {
+                "commit": lambda: service.commit_preview(proposal["preview_id"], confirm=True),
+                "update": lambda: service.update_task(task["id"], title="Changed"),
+                "move": lambda: service.move_task_tree(task["id"], work["id"]),
+            }
+            original_fsync, original_replace = os.fsync, Path.replace
+            for label, write in writes.items():
+                events = []
+
+                def fsync(descriptor):
+                    mode = os.fstat(descriptor).st_mode
+                    events.append("sync directory" if stat.S_ISDIR(mode) else "sync file")
+                    original_fsync(descriptor)
+
+                def replace(source, target):
+                    if Path(target) == path:
+                        events.append("rename")
+                    return original_replace(source, target)
+
+                with self.subTest(write=label), patch("os.fsync", fsync), \
+                        patch.object(Path, "replace", replace):
+                    write()
+                    self.assertEqual(events, ["sync file", "rename", "sync directory"])
 
 
 if __name__ == "__main__":

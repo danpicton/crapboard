@@ -136,7 +136,7 @@ class BrowserFlowTests(unittest.TestCase):
             self.assertIn("House", conflict)
             self.assertEqual(service.get_board(board["id"])["name"], "House")
 
-    def test_browser_shows_direct_edits_and_invalid_record_repair_error(self):
+    def test_browser_shows_direct_edits_and_reports_invalid_records_with_the_board_usable(self):
         with tempfile.TemporaryDirectory() as directory:
             service = Crapboard(directory)
             board = service.create_board("Home")
@@ -146,9 +146,41 @@ class BrowserFlowTests(unittest.TestCase):
                                                       'title: "Repair sink"'))
             self.assertIn("Repair sink", self.request(service, "GET", f"/boards/{board['id']}"))
             path.write_text(path.read_text().replace('priority: 3', 'priority: 9'))
-            error = self.request(service, "GET", f"/boards/{board['id']}")
+            service.create_task(board["id"], "Call plumber")
+            for page_path in ("/", "/what-next", f"/boards/{board['id']}",
+                              f"/boards/{board['id']}/review"):
+                page = self.request(service, "GET", page_path)
+                self.assertEqual(self.last_status, 200)
+                self.assertIn('<a href="/invalid-records">1 invalid record</a>', page)
+            self.assertIn("Call plumber", page)
+            report = self.request(service, "GET", "/invalid-records")
+            self.assertEqual(self.last_status, 200)
+            self.assertIn(f"tasks/{task['id']}.md", report)
+            self.assertIn("priority must be an integer from 1 to 5", report)
+            error = self.request(service, "GET", f"/tasks/{task['id']}")
             self.assertEqual(self.last_status, 400)
             self.assertIn("priority must be an integer from 1 to 5", error)
+
+            path.write_text(path.read_text().replace('priority: 9', 'priority: 3'))
+            self.assertNotIn("/invalid-records", self.request(service, "GET", "/"))
+            self.assertIn("No invalid records", self.request(service, "GET", "/invalid-records"))
+
+    def test_text_that_cannot_be_encoded_does_not_break_the_page(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = Crapboard(directory)
+            service.create_board("Half an emoji \ud83d")
+            service.create_board("Home")
+            page = self.request(service, "GET", "/")
+            self.assertEqual(self.last_status, 200)
+            self.assertIn("Home", page)
+
+    def test_invalid_record_report_escapes_file_names(self):
+        with tempfile.TemporaryDirectory() as directory:
+            service = Crapboard(directory)
+            (Path(directory) / "tasks" / "<b>x.md").write_text("broken")
+            report = self.request(service, "GET", "/invalid-records")
+            self.assertIn("tasks/&lt;b&gt;x.md", report)
+            self.assertNotIn("<b>x", report)
 
     def test_owner_reviews_all_unfinished_board_work_with_blocker_explanations(self):
         with tempfile.TemporaryDirectory() as directory:
